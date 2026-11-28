@@ -1,6 +1,6 @@
 # HTTP API
 
-All endpoints return JSON unless noted. The server binds to `127.0.0.1:5000` by
+All endpoints return JSON unless noted. The server binds to `127.0.0.1:5001` by
 default (`PORT` and `HOST` override that).
 
 > The UI and these REST endpoints have **no authentication**. Keep `HOST` on
@@ -27,12 +27,12 @@ default (`PORT` and `HOST` override that).
 ## Upload
 
 ```bash
-curl -F "file=@Security.evtx" http://127.0.0.1:5000/upload
+curl -F "file=@Security.evtx" http://127.0.0.1:5001/upload
 # {"session_id":"…"}
 ```
 
 Only names ending in `.evtx` are accepted. The file is written to
-`/tmp/evtx_uploads` with `create_new` and mode `0600`; the parse runs in the
+`/tmp/evtx_workbench_uploads` with `create_new` and mode `0600`; the parse runs in the
 background.
 
 ## Status
@@ -80,7 +80,7 @@ background.
 Query semantics (AND/OR, negation, regex) are documented in [QUERY.md](QUERY.md).
 
 ```bash
-curl "http://127.0.0.1:5000/events/<session_id>?level=Error,Critical&event_id=4625&page=1&per_page=100"
+curl "http://127.0.0.1:5001/events/<session_id>?level=Error,Critical&event_id=4625&page=1&per_page=100"
 ```
 
 ## Event detail

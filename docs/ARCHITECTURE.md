@@ -8,7 +8,7 @@ no venv, no frontend framework and no UI build step.
 Browser (index.html + src/style.css + src/app.js)
   │
   ├─ POST /upload ─────────────────────► axum streams the file to
-  │                                       /tmp/evtx_uploads, starts a parse task
+  │                                       /tmp/evtx_workbench_uploads, starts a parse task
   │
   ├─ GET  /status/<id> ────────────────► progress, counts, parse issues
   ├─ GET  /summary/<id> ───────────────► totals, level counts, top sources,
@@ -97,7 +97,7 @@ targeting ~120 buckets, stacked by severity. A brush turns the selection into
 ## Project structure
 
 ```text
-evtx_viewer/
+evtx_workbench/
 ├── native/
 │   ├── Cargo.toml
 │   ├── data/
@@ -165,7 +165,7 @@ parsed fields. Raw XML is still not kept.
   open — see the note in `PLAN.md`.
 - **In-memory sessions.** Parsed events are lost on restart, and there is no
   delete-session endpoint yet, so uploads stay in RAM until the process exits.
-- **Uploads are not cleaned up automatically.** Files live in `/tmp/evtx_uploads`
+- **Uploads are not cleaned up automatically.** Files live in `/tmp/evtx_workbench_uploads`
   with mode `0600`.
 - **No MCP progress notifications** — rmcp 3.12 does not pass the request context
   to tool handlers.

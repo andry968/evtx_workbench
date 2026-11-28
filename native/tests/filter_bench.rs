@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use common::{event, session};
-use evtx_viewer::model::{Event, Level};
-use evtx_viewer::query;
+use evtx_workbench::model::{Event, Level};
+use evtx_workbench::query;
 
 const EVENTS: usize = 195_000;
 
@@ -63,7 +63,7 @@ fn synthetic() -> Vec<Event> {
         .collect()
 }
 
-fn timed(label: &str, params: &[(&str, &str)], data: &evtx_viewer::model::SessionData) {
+fn timed(label: &str, params: &[(&str, &str)], data: &evtx_workbench::model::SessionData) {
     let params: HashMap<String, String> = params
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -82,7 +82,7 @@ fn timed(label: &str, params: &[(&str, &str)], data: &evtx_viewer::model::Sessio
 
 /// The pre-P1.4 approach: rebuild and lowercase each event's haystack on every
 /// query, and lowercase the data keys/values to answer a user filter.
-fn legacy_contains(data: &evtx_viewer::model::SessionData, needle: &str) -> usize {
+fn legacy_contains(data: &evtx_workbench::model::SessionData, needle: &str) -> usize {
     let needle = needle.to_lowercase();
     data.events
         .iter()
@@ -106,7 +106,7 @@ fn legacy_contains(data: &evtx_viewer::model::SessionData, needle: &str) -> usiz
         .count()
 }
 
-fn legacy_user(data: &evtx_viewer::model::SessionData, needle: &str) -> usize {
+fn legacy_user(data: &evtx_workbench::model::SessionData, needle: &str) -> usize {
     data.events
         .iter()
         .filter(|ev| {

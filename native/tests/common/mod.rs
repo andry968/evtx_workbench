@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use evtx_viewer::model::{is_notable, Event, Level, SessionData};
+use evtx_workbench::model::{is_notable, Event, Level, SessionData};
 
 pub fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -88,9 +88,9 @@ pub fn logon_event(
 }
 
 pub fn session(events: Vec<Event>) -> SessionData {
-    evtx_viewer::parse::finalize(
+    evtx_workbench::parse::finalize(
         events,
-        evtx_viewer::parse::ParseStats::default(),
+        evtx_workbench::parse::ParseStats::default(),
         Path::new("tests/fixtures/synthetic.evtx"),
     )
 }

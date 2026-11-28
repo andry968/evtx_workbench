@@ -383,8 +383,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "evtx-viewer"
-version = "1.0.0"
+name = "evtx-workbench"
+version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

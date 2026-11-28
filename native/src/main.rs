@@ -1,9 +1,10 @@
-//! evtx_viewer — a fast, self-contained Windows Event Log viewer.
+//! DR EVTX Workbench — a case-based Windows Event Log workbench.
 //!
-//! Serves the single-page UI and every API endpoint the old Flask app exposed,
-//! with the parsing and indexing done natively.
+//! Serves the single-page UI and every API endpoint, with parsing and indexing
+//! done natively. Identity constants live in `identity` so the fork stays
+//! isolated from the fast viewer.
 
-use evtx_viewer::{catalog, config, csvout, logon, mcp, model, parse, query};
+use evtx_workbench::{catalog, config, csvout, identity, logon, mcp, model, parse, query};
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
@@ -28,7 +29,7 @@ use crate::model::{
     DetailOut, EventsOut, LogonReport, ParseIssue, RowOut, Session, Status, SummaryOut, TopEventId,
 };
 
-const UPLOAD_DIR: &str = "/tmp/evtx_uploads";
+const UPLOAD_DIR: &str = identity::UPLOAD_DIR;
 const PER_PAGE_MAX: usize = 1000;
 
 #[derive(Clone)]
@@ -469,7 +470,7 @@ fn persist_mcp(state: &AppState) {
         mcp_token: state.mcp.token(),
     };
     if let Err(e) = config::save(&cfg) {
-        eprintln!("evtx_viewer: cannot save MCP config: {e}");
+        eprintln!("evtx_workbench: cannot save MCP config: {e}");
     }
 }
 
@@ -478,7 +479,7 @@ async fn mcp_status(State(state): State<AppState>) -> Response {
 }
 
 /// The control endpoints change state, so they get the same Origin rule as
-/// `/mcp`: a hostile page on `127.0.0.1:5000` must not be able to toggle the
+/// `/mcp`: a hostile page on `127.0.0.1:5001` must not be able to toggle the
 /// agent gateway. Requests without `Origin` (curl, tests) are allowed.
 fn cross_origin(headers: &HeaderMap, control: &mcp::McpControl) -> bool {
     !control.origin_allowed(headers)
@@ -568,7 +569,7 @@ async fn mcp_entry(
     if !state.mcp.token_ok(req.headers()) {
         return (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer realm=\"evtx-viewer\"")],
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"evtx-workbench\"")],
             Json(json!({"error": "invalid or missing MCP token"})),
         )
             .into_response();
@@ -581,7 +582,7 @@ async fn mcp_entry(
     if !state.mcp.session_allowed(req.headers()) {
         return (
             StatusCode::BAD_REQUEST,
-            [(header::WWW_AUTHENTICATE, "Bearer realm=\"evtx-viewer\"")],
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"evtx-workbench\"")],
             Json(json!({
                 "error": "unknown or expired MCP session; disconnect and initialize again"
             })),
@@ -656,33 +657,40 @@ fn build_app(
 
 #[tokio::main]
 async fn main() {
-    let root = std::env::var("EVTX_VIEWER_ROOT")
+    if std::env::args().nth(1).as_deref() == Some("doctor") {
+        if !identity::doctor() {
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let root = std::env::var("EVTXWB_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    let port: u16 = std::env::var("PORT")
+    let port: u16 = std::env::var("EVTXWB_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(5000);
+        .unwrap_or(identity::DEFAULT_PORT);
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
 
     // MCP config: file first, then the environment overrides.
     let mut cfg = config::load();
-    if let Ok(v) = std::env::var("EVTX_MCP") {
+    if let Ok(v) = std::env::var("EVTXWB_MCP") {
         match v.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "on" | "yes" => cfg.mcp_enabled = true,
             "0" | "false" | "off" | "no" => cfg.mcp_enabled = false,
             _ => {}
         }
     }
-    if let Ok(v) = std::env::var("EVTX_MCP_TOKEN") {
+    if let Ok(v) = std::env::var("EVTXWB_MCP_TOKEN") {
         if !v.trim().is_empty() {
             cfg.mcp_token = v.trim().to_string();
         }
     }
 
     // DNS-rebinding defence: loopback binds only, unless explicitly overridden.
-    let allow_remote = std::env::var("EVTX_MCP_ALLOW_REMOTE")
+    let allow_remote = std::env::var("EVTXWB_MCP_ALLOW_REMOTE")
         .map(|v| v.trim() == "1")
         .unwrap_or(false);
     let loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]");
@@ -695,7 +703,7 @@ async fn main() {
     if cfg.mcp_enabled && cfg.mcp_token.is_empty() {
         cfg.mcp_token = config::generate_token();
         if let Err(e) = config::save(&cfg) {
-            eprintln!("evtx_viewer: cannot save MCP config: {e}");
+            eprintln!("evtx_workbench: cannot save MCP config: {e}");
         }
     }
 
@@ -730,12 +738,10 @@ async fn main() {
 }
 
 const BANNER: &str = r#"
- ███████╗██╗   ██╗████████╗██╗  ██╗   ██╗   ██╗██╗███████╗██╗    ██╗███████╗██████╗
- ██╔════╝██║   ██║╚══██╔══╝╚██╗██╔╝   ██║   ██║██║██╔════╝██║    ██║██╔════╝██╔══██╗
- █████╗  ██║   ██║   ██║    ╚███╔╝    ██║   ██║██║█████╗  ██║ █╗ ██║█████╗  ██████╔╝
- ██╔══╝  ╚██╗ ██╔╝   ██║    ██╔██╗    ╚██╗ ██╔╝██║██╔══╝  ██║███╗██║██╔══╝  ██╔══██╗
- ███████╗ ╚████╔╝    ██║   ██╔╝ ██╗    ╚████╔╝ ██║███████╗╚███╔███╔╝███████╗██║  ██║
- ╚══════╝  ╚═══╝     ╚═╝   ╚═╝  ╚═╝     ╚═══╝  ╚═╝╚══════╝ ╚══╝╚══╝ ╚══════╝╚═╝  ╚═╝
+  ╔══════════════════════════════════════════════════════════════╗
+  ║                    D R   E V T X   W O R K B E N C H         ║
+  ║              case-based Windows event log analysis          ║
+  ╚══════════════════════════════════════════════════════════════╝
 "#;
 
 /// Startup banner: the title, the URL to open, and how to get there.
@@ -771,7 +777,7 @@ mod tests {
                 enabled,
                 "evtx_testtoken".to_string(),
                 None,
-                5000,
+                identity::DEFAULT_PORT,
             )),
             catalog: catalog::Catalog::bundled(),
         }
@@ -823,7 +829,7 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         assert!(challenge.contains("Bearer"), "challenge was {challenge:?}");
-        assert!(challenge.contains("realm=\"evtx-viewer\""));
+        assert!(challenge.contains("realm=\"evtx-workbench\""));
     }
 
     #[tokio::test]
@@ -924,7 +930,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_dir_is_private() {
-        let dir = std::env::temp_dir().join(format!("viewer_dir_test_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("workbench_dir_test_{}", uuid::Uuid::new_v4()));
         prepare_upload_dir(&dir).await.unwrap();
         #[cfg(unix)]
         {
@@ -937,7 +943,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_upload_drops_old_sessions_and_files() {
-        let dir = std::env::temp_dir().join(format!("viewer_reset_test_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("workbench_reset_test_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let old = dir.join("old.evtx");
         let orphan = dir.join("orphan.evtx");

@@ -3,10 +3,10 @@
 mod common;
 
 use common::event;
-use evtx_viewer::catalog::Priority;
-use evtx_viewer::findings::{self, MAX_EVIDENCE};
-use evtx_viewer::model::Event;
-use evtx_viewer::model::Level;
+use evtx_workbench::catalog::Priority;
+use evtx_workbench::findings::{self, MAX_EVIDENCE};
+use evtx_workbench::model::Event;
+use evtx_workbench::model::Level;
 
 fn failed_logon(record_id: &str, ts: i64, user: &str, ip: &str) -> Event {
     event(

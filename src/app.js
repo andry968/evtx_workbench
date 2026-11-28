@@ -1604,7 +1604,7 @@ async function loadMcpStatus() {
 // client's current docs (OpenCode v2 uses mcp.servers, not mcp.<name>).
 function mcpSnippet() {
   const url =
-    mcpState.url || `http://127.0.0.1:${location.port || 5000}/mcp`;
+    mcpState.url || `http://127.0.0.1:${location.port || 5001}/mcp`;
   const token = mcpToken || "<token>";
   const auth = `Bearer ${token}`;
   if (mcpTab === "claudecode") {
@@ -1613,7 +1613,7 @@ function mcpSnippet() {
       text: JSON.stringify(
         {
           mcpServers: {
-            "evtx-viewer": {
+            "evtx-workbench": {
               type: "http",
               url,
               headers: { Authorization: auth },
@@ -1623,7 +1623,7 @@ function mcpSnippet() {
         null,
         2,
       ),
-      cli: `claude mcp add --transport http evtx-viewer ${url} --header "Authorization: ${auth}"`,
+      cli: `claude mcp add --transport http evtx-workbench ${url} --header "Authorization: ${auth}"`,
     };
   }
   if (mcpTab === "claude") {
@@ -1632,7 +1632,7 @@ function mcpSnippet() {
       text: JSON.stringify(
         {
           mcpServers: {
-            "evtx-viewer": {
+            "evtx-workbench": {
               command: "npx",
               args: ["-y", "mcp-remote", url, "--header", `Authorization: ${auth}`],
             },
@@ -1650,7 +1650,7 @@ function mcpSnippet() {
         {
           mcp: {
             servers: {
-              "evtx-viewer": {
+              "evtx-workbench": {
                 transport: "streamable-http",
                 url,
                 headers: { Authorization: auth },
@@ -1661,14 +1661,14 @@ function mcpSnippet() {
         null,
         2,
       ),
-      cli: `openclaw mcp add evtx-viewer --url ${url.replace(/^https?:\/\//, "")} --transport streamable-http`,
+      cli: `openclaw mcp add evtx-workbench --url ${url.replace(/^https?:\/\//, "")} --transport streamable-http`,
     };
   }
   if (mcpTab === "codex") {
     return {
       path: "~/.codex/config.toml (or project .codex/config.toml)",
       text:
-        `[mcp_servers.evtx-viewer]\n` +
+        `[mcp_servers.evtx-workbench]\n` +
         `url = "${url}"\n` +
         `http_headers = { Authorization = "${auth}" }\n`,
     };
@@ -1679,7 +1679,7 @@ function mcpSnippet() {
       {
         mcp: {
           servers: {
-            "evtx-viewer": {
+            "evtx-workbench": {
               type: "remote",
               url,
               headers: { Authorization: auth },
@@ -1690,7 +1690,7 @@ function mcpSnippet() {
       null,
       2,
     ),
-    cli: `opencode mcp add evtx-viewer --url ${url} --header "Authorization=${auth}"`,
+    cli: `opencode mcp add evtx-workbench --url ${url} --header "Authorization=${auth}"`,
   };
 }
 
@@ -1706,7 +1706,7 @@ function renderMcpState() {
     ? "MCP on"
     : "MCP off";
   btn.title = blocked
-    ? "MCP is unavailable on a non-loopback bind address (EVTX_MCP_ALLOW_REMOTE=1 overrides)"
+    ? "MCP is unavailable on a non-loopback bind address (EVTXWB_MCP_ALLOW_REMOTE=1 overrides)"
     : on
       ? "MCP server is on — click to turn it off"
       : "MCP server is off — click to turn it on";
@@ -1857,7 +1857,7 @@ async function testMcp() {
         params: {
           protocolVersion: "2025-11-25",
           capabilities: {},
-          clientInfo: { name: "evtx-viewer-ui", version: "1" },
+          clientInfo: { name: "evtx-workbench-ui", version: "1" },
         },
       }),
       signal: ctl.signal,

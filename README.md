@@ -1,4 +1,4 @@
-# EVTX Viewer
+# DR EVTX Workbench
 
 ![Rust](https://img.shields.io/badge/Rust-1.7x-orange?style=flat-square&logo=rust)
 ![Axum](https://img.shields.io/badge/Axum-0.8-black?style=flat-square)
@@ -11,6 +11,11 @@ Python, no desktop app — one Rust binary serves the API and a small static UI.
 
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
 the original XML, and **hand the same session to a local AI agent over MCP**.
+
+> **Status (M0):** this repo is forked from `evtx_viewer` at tag `v0.1.0` and
+> currently carries the fast viewer's features under an isolated identity
+> (binary, config, port, MCP key). Case persistence, multi-evidence workspace,
+> Findings UI and process tree are planned, not implemented yet.
 
 ---
 
@@ -52,31 +57,35 @@ Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting
 ## Requirements
 
 - Linux
-- Rust 1.75+ (<https://rustup.rs>)
+- Rust 1.88+ (<https://rustup.rs>)
 - A modern browser
 
 ## Install
 
 ```bash
-git clone https://github.com/andry968/evtx_viewer.git
-cd evtx_viewer
+git clone https://github.com/andry968/evtx_workbench.git
+cd evtx_workbench
 chmod +x install.sh
 ./install.sh
 ```
 
-`install.sh` runs the test suite, then builds `native/target/release/evtx_viewer`.
+`install.sh` runs the test suite, then builds `native/target/release/evtx-workbench`.
 
 ## Run
 
 ```bash
 chmod +x run.sh
-./run.sh                # port 5000
-PORT=8080 ./run.sh      # another port
+./run.sh                     # port 5001
+EVTXWB_PORT=8080 ./run.sh    # another port
+./run.sh doctor              # verify identity isolation from evtx_viewer
 ```
 
 > Do not run with `sudo`. The app only reads the file you upload and binds a local port.
+> Environment variables are namespaced (`EVTXWB_ROOT`, `EVTXWB_PORT`,
+> `EVTXWB_MCP`, `EVTXWB_MCP_TOKEN`, `EVTXWB_MCP_ALLOW_REMOTE`) so the fast viewer
+> cannot pick up this fork's settings by accident.
 
-Open <http://localhost:5000> and drop a `.evtx` file onto the page. The server
+Open <http://localhost:5001> and drop a `.evtx` file onto the page. The server
 prints a banner with the exact URL to copy, so you do not have to guess the port.
 
 ---
@@ -126,9 +135,9 @@ is only for a leaked token — it invalidates every connected agent.
 ```json
 {
   "mcpServers": {
-    "evtx-viewer": {
+    "evtx-workbench": {
       "type": "http",
-      "url": "http://127.0.0.1:5000/mcp",
+      "url": "http://127.0.0.1:5001/mcp",
       "headers": { "Authorization": "Bearer <token>" }
     }
   }
@@ -176,7 +185,7 @@ and is used with attribution under its terms of use.
   `/mcp` is token-gated. Bind to `127.0.0.1` (the default).
 - **In-memory sessions.** Parsed events live in RAM and disappear on restart.
 - **One upload at a time.** A new upload drops the previous session and deletes
-  old `.evtx` files in `/tmp/evtx_uploads` (directory `0700`, files `0600`).
+  old `.evtx` files in `/tmp/evtx_workbench_uploads` (directory `0700`, files `0600`).
   Files left after the last upload are still there after shutdown — remove the
   directory when you are done.
 - **No MCP progress notifications** (rmcp 3.12 limitation); calls stay short instead.
@@ -191,7 +200,7 @@ and is used with attribution under its terms of use.
 |---|---|
 | `cargo: command not found` | Install Rust (<https://rustup.rs>), re-run `./install.sh` |
 | Linker errors while building | Install a C toolchain (`build-essential` on Debian/Ubuntu) |
-| Port 5000 in use | `PORT=8080 ./run.sh` |
+| Port 5001 in use | `EVTXWB_PORT=8080 ./run.sh` |
 | Upload rejected | Only `.evtx` files are accepted |
 | Timeline is empty | The log has no parseable timestamps |
 | Agent cannot connect | Check **MCP** is on, the token is current, and the client points at `127.0.0.1` (not a container name) |

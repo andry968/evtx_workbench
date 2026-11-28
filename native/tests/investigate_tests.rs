@@ -3,8 +3,8 @@
 mod common;
 
 use common::{event, logon_event, session};
-use evtx_viewer::investigate;
-use evtx_viewer::model::{Event, Level};
+use evtx_workbench::investigate;
+use evtx_workbench::model::{Event, Level};
 
 fn traffic(n: i64, step: i64) -> Vec<Event> {
     (0..n)

@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod config;
 pub mod csvout;
 pub mod findings;
+pub mod identity;
 pub mod investigate;
 pub mod logon;
 pub mod mcp;

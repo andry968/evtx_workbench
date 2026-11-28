@@ -3,8 +3,8 @@
 mod common;
 
 use common::fixture;
-use evtx_viewer::model::is_notable;
-use evtx_viewer::parse;
+use evtx_workbench::model::is_notable;
+use evtx_workbench::parse;
 
 const LOGON: &str = "CA_4624_4625_LogonType2_LogonProc_chrome.evtx";
 const KERBEROS: &str = "kerberos_pwd_spray_4771.evtx";

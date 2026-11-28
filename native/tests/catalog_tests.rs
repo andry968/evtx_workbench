@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use evtx_viewer::catalog::{Catalog, Confidence, Priority};
+use evtx_workbench::catalog::{Catalog, Confidence, Priority};
 
 #[test]
 fn catalog_is_versioned_and_populated() {

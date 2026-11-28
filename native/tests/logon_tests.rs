@@ -3,7 +3,7 @@
 mod common;
 
 use common::logon_event;
-use evtx_viewer::logon::build_logon_sessions;
+use evtx_workbench::logon::build_logon_sessions;
 
 #[test]
 fn pairs_a_logon_with_its_logoff() {

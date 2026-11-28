@@ -1,9 +1,10 @@
 //! Persisted MCP settings.
 //!
-//! The file lives in `$XDG_CONFIG_HOME/evtx_viewer/config.json` (falling back to
-//! `$HOME/.config/evtx_viewer/config.json`), is written atomically and is only
-//! readable by the user. A broken file never stops the viewer: it is reported on
-//! stderr and treated as "MCP off, no token".
+//! The file lives in `$XDG_CONFIG_HOME/evtx_workbench/config.json` (falling back to
+//! `$HOME/.config/evtx_workbench/config.json`), is written atomically and is only
+//! readable by the user. A broken file never stops the workbench: it is reported on
+//! stderr and treated as "MCP off, no token". The directory is private to the
+//! workbench so it cannot collide with the fast viewer's token.
 
 use std::fs;
 use std::io::{self, Write};
@@ -11,6 +12,8 @@ use std::path::PathBuf;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
+
+use crate::identity;
 
 #[derive(Debug, Clone, Default)]
 pub struct McpConfig {
@@ -29,15 +32,15 @@ struct ConfigFile {
 pub fn config_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg).join("evtx_viewer");
+            return PathBuf::from(xdg).join(identity::CONFIG_DIR);
         }
     }
     if let Ok(home) = std::env::var("HOME") {
         if !home.trim().is_empty() {
-            return PathBuf::from(home).join(".config").join("evtx_viewer");
+            return PathBuf::from(home).join(identity::CONFIG_DIR_FALLBACK);
         }
     }
-    PathBuf::from(".evtx_viewer")
+    PathBuf::from(identity::CONFIG_DIR_CWD)
 }
 
 pub fn config_path() -> PathBuf {
@@ -54,13 +57,13 @@ pub fn load() -> McpConfig {
                 mcp_token: file.mcp_token.trim().to_string(),
             },
             Err(e) => {
-                eprintln!("evtx_viewer: ignoring invalid {}: {e}", path.display());
+                eprintln!("evtx_workbench: ignoring invalid {}: {e}", path.display());
                 McpConfig::default()
             }
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => McpConfig::default(),
         Err(e) => {
-            eprintln!("evtx_viewer: cannot read {}: {e}", path.display());
+            eprintln!("evtx_workbench: cannot read {}: {e}", path.display());
             McpConfig::default()
         }
     }

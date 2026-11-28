@@ -1,12 +1,12 @@
 [package]
-name = "evtx-viewer"
-version = "1.0.0"
+name = "evtx-workbench"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
-description = "Fast Windows Event Log (.evtx) viewer"
+description = "Case-based Windows Event Log (.evtx) workbench"
 
 [[bin]]
-name = "evtx_viewer"
+name = "evtx-workbench"
 path = "src/main.rs"
 
 [dependencies]

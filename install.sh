@@ -11,8 +11,9 @@ fi
 echo "Running tests..."
 cargo test --manifest-path native/Cargo.toml
 
-echo "Building evtx_viewer (release)..."
+echo "Building evtx-workbench (release)..."
 cargo build --release --manifest-path native/Cargo.toml
 
 echo
-echo "Done. Start the viewer with ./run.sh"
+echo "Done. Start the workbench with ./run.sh"
+echo "Check identity isolation with ./run.sh doctor"

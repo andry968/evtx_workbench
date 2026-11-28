@@ -37,6 +37,7 @@ use subtle::ConstantTimeEq;
 
 use crate::catalog::{Catalog, Entry, Priority};
 use crate::findings::{self, Finding};
+use crate::identity;
 use crate::investigate::{self, NeighborsData, UserLogons};
 use crate::model::{Event, LogonReport, Session, SessionData, Status, Timeline, Untrusted};
 use crate::sanitize;
@@ -64,7 +65,7 @@ pub const SESSION_HEADER: &str = "mcp-session-id";
 pub type Sessions = Arc<RwLock<HashMap<String, Arc<Session>>>>;
 
 const INSTRUCTIONS: &str = "Read-only access to Windows Event Log (.evtx) sessions loaded in the \
-EVTX Viewer. Use list_sessions to discover session ids, then search_events / get_summary / \
+DR EVTX Workbench. Use list_sessions to discover session ids, then search_events / get_summary / \
 get_event / get_logons to read them; search_across_sessions runs one filter set over several \
 sessions. For investigations use find_findings (bundled rules; window_seconds and min_count \
 override the windowed rules), neighbors (what happened around a record) and get_logons with a \
@@ -658,7 +659,7 @@ impl EvtxMcp {
     }
 
     #[tool(
-        description = "Search and page through the events of one session. Supports the viewer's structured filters, free text (with -negation and /regex/), time ranges and sorting. Returns at most 200 rows per page and truncates messages at 2 000 characters; every row carries the catalog title for its event id.",
+        description = "Search and page through the events of one session. Supports the workbench's structured filters, free text (with -negation and /regex/), time ranges and sorting. Returns at most 200 rows per page and truncates messages at 2 000 characters; every row carries the catalog title for its event id.",
         annotations(read_only_hint = true)
     )]
     async fn search_events(
@@ -1049,7 +1050,7 @@ impl ServerHandler for EvtxMcp {
                 .build(),
         )
         .with_server_info(Implementation::new(
-            "evtx-viewer",
+            identity::MCP_SERVER_NAME,
             env!("CARGO_PKG_VERSION"),
         ))
         .with_instructions(INSTRUCTIONS)
@@ -1859,7 +1860,7 @@ mod tests {
     use super::*;
 
     fn control() -> McpControl {
-        McpControl::new(true, "evtx_testtoken".to_string(), None, 5000)
+        McpControl::new(true, "evtx_testtoken".to_string(), None, crate::identity::DEFAULT_PORT)
     }
 
     #[test]
@@ -1916,7 +1917,7 @@ mod tests {
             "no Origin means native client"
         );
 
-        headers.insert(header::ORIGIN, "http://localhost:5000".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://localhost:5001".parse().unwrap());
         assert!(control.origin_allowed(&headers));
 
         headers.insert(header::ORIGIN, "http://evil.example".parse().unwrap());

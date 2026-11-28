@@ -1,11 +1,14 @@
 # MCP server
 
-The viewer can expose the sessions you have loaded to a local agent — OpenCode,
-Claude Code, Claude Desktop, OpenClaw, OpenAI Codex — as a **read-only MCP
-server**. The agent lists sessions, searches them, runs the bundled findings
+The workbench can expose the sessions you have loaded to a local agent —
+OpenCode, Claude Code, Claude Desktop, OpenClaw, OpenAI Codex — as a **read-only
+MCP server**. The agent lists sessions, searches them, runs the bundled findings
 rules, and pulls individual records; it never writes to the log or to the app.
 
 MCP is **off by default**. Nothing listens on `/mcp` until you turn it on.
+The client key is `evtx-workbench` (not `evtx-viewer`) and the endpoint is on
+port `5001`, so this fork can run next to the fast viewer without a config
+collision. `./run.sh doctor` verifies the separation.
 
 - [Enable and connect](#enable-and-connect)
 - [Tools](#tools)
@@ -22,7 +25,7 @@ MCP is **off by default**. Nothing listens on `/mcp` until you turn it on.
 
 1. Click **MCP** in the toolbar (immediately left of **Volume Graph**). The server
    starts without a restart and the settings panel opens.
-2. The panel shows the endpoint (`http://127.0.0.1:5000/mcp`), the token and a
+2. The panel shows the endpoint (`http://127.0.0.1:5001/mcp`), the token and a
    ready-to-paste config per client.
 3. Pick a tab, **Copy config**, paste it into that client's config file.
 
@@ -35,10 +38,10 @@ new token and immediately invalidates the old one — only use it if the token l
 
 | Setting | Where | Default |
 |---|---|---|
-| `mcp_enabled`, `mcp_token` | `$XDG_CONFIG_HOME/evtx_viewer/config.json` (usually `~/.config/evtx_viewer/config.json`), file `0600`, dir `0700` | off, no token |
-| `EVTX_MCP` | env, `1`/`0` | — |
-| `EVTX_MCP_TOKEN` | env, replaces the stored token | — |
-| `EVTX_MCP_ALLOW_REMOTE` | env, `1` allows MCP on a non-loopback `HOST` | unset |
+| `mcp_enabled`, `mcp_token` | `$XDG_CONFIG_HOME/evtx_workbench/config.json` (usually `~/.config/evtx_workbench/config.json`), file `0600`, dir `0700` | off, no token |
+| `EVTXWB_MCP` | env, `1`/`0` | — |
+| `EVTXWB_MCP_TOKEN` | env, replaces the stored token | — |
+| `EVTXWB_MCP_ALLOW_REMOTE` | env, `1` allows MCP on a non-loopback `HOST` | unset |
 
 The token is never written to stdout or stderr.
 
@@ -198,19 +201,19 @@ Sanitisation changes text, so the MCP view is **not byte-exact evidence**:
 
 The unmodified record is still one click away in the UI (**Details (XML)** tab),
 in `GET /event_detail/<session_id>/<record_id>` (see [API.md](API.md)), and in the
-uploaded file in `/tmp/evtx_uploads`, which is the original bytes. Use those for
+uploaded file in `/tmp/evtx_workbench_uploads`, which is the original bytes. Use those for
 forensic reporting; use MCP for reading and triage.
 
 ## Security model
 
 - **Loopback only.** If `HOST` is not `127.0.0.1`/`localhost`/`::1`, MCP stays
-  off (`blocked_reason: "non_loopback_host"`) unless `EVTX_MCP_ALLOW_REMOTE=1`.
+  off (`blocked_reason: "non_loopback_host"`) unless `EVTXWB_MCP_ALLOW_REMOTE=1`.
 - **Bearer token, always required**, compared in constant time.
 - **Origin check.** Requests without `Origin` (native clients) are allowed;
   browser origins must be the server's own loopback origin. This blocks
   DNS-rebinding tricks.
 - **Off looks absent.** Disabled → `404`; wrong or missing token → `401` with
-  `WWW-Authenticate: Bearer realm="evtx-viewer"`; foreign `Origin` → `403`.
+  `WWW-Authenticate: Bearer realm="evtx-workbench"`; foreign `Origin` → `403`.
 - **Control endpoints are CSRF-checked.** `/api/mcp/enable`, `/disable`,
   `/rotate` and `/reveal` apply the same Origin rule, so a hostile page cannot
   switch the gateway on or read its token.
@@ -233,9 +236,9 @@ The panel generates these from the live endpoint and token.
 {
   "mcp": {
     "servers": {
-      "evtx-viewer": {
+      "evtx-workbench": {
         "type": "remote",
-        "url": "http://127.0.0.1:5000/mcp",
+        "url": "http://127.0.0.1:5001/mcp",
         "headers": { "Authorization": "Bearer <token>" }
       }
     }
@@ -244,7 +247,7 @@ The panel generates these from the live endpoint and token.
 ```
 
 ```bash
-opencode mcp add evtx-viewer --url http://127.0.0.1:5000/mcp \
+opencode mcp add evtx-workbench --url http://127.0.0.1:5001/mcp \
   --header "Authorization=Bearer <token>"
 ```
 
@@ -253,9 +256,9 @@ opencode mcp add evtx-viewer --url http://127.0.0.1:5000/mcp \
 ```json
 {
   "mcpServers": {
-    "evtx-viewer": {
+    "evtx-workbench": {
       "type": "http",
-      "url": "http://127.0.0.1:5000/mcp",
+      "url": "http://127.0.0.1:5001/mcp",
       "headers": { "Authorization": "Bearer <token>" }
     }
   }
@@ -263,7 +266,7 @@ opencode mcp add evtx-viewer --url http://127.0.0.1:5000/mcp \
 ```
 
 ```bash
-claude mcp add --transport http evtx-viewer http://127.0.0.1:5000/mcp \
+claude mcp add --transport http evtx-workbench http://127.0.0.1:5001/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
@@ -273,10 +276,10 @@ claude mcp add --transport http evtx-viewer http://127.0.0.1:5000/mcp \
 ```json
 {
   "mcpServers": {
-    "evtx-viewer": {
+    "evtx-workbench": {
       "command": "npx",
       "args": [
-        "-y", "mcp-remote", "http://127.0.0.1:5000/mcp",
+        "-y", "mcp-remote", "http://127.0.0.1:5001/mcp",
         "--header", "Authorization: Bearer <token>"
       ]
     }
@@ -290,9 +293,9 @@ claude mcp add --transport http evtx-viewer http://127.0.0.1:5000/mcp \
 {
   "mcp": {
     "servers": {
-      "evtx-viewer": {
+      "evtx-workbench": {
         "transport": "streamable-http",
-        "url": "http://127.0.0.1:5000/mcp",
+        "url": "http://127.0.0.1:5001/mcp",
         "headers": { "Authorization": "Bearer <token>" }
       }
     }
@@ -301,15 +304,15 @@ claude mcp add --transport http evtx-viewer http://127.0.0.1:5000/mcp \
 ```
 
 ```bash
-openclaw mcp add evtx-viewer --url 127.0.0.1:5000/mcp --transport streamable-http
-openclaw mcp doctor evtx-viewer --probe
+openclaw mcp add evtx-workbench --url 127.0.0.1:5001/mcp --transport streamable-http
+openclaw mcp doctor evtx-workbench --probe
 ```
 
 **OpenAI Codex CLI** (`~/.codex/config.toml`):
 
 ```toml
-[mcp_servers.evtx-viewer]
-url = "http://127.0.0.1:5000/mcp"
+[mcp_servers.evtx-workbench]
+url = "http://127.0.0.1:5001/mcp"
 http_headers = { Authorization = "Bearer <token>" }
 ```
 

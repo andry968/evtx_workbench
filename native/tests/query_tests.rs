@@ -3,10 +3,10 @@
 mod common;
 
 use common::{event, params, record_ids, session};
-use evtx_viewer::model::Level;
-use evtx_viewer::query;
+use evtx_workbench::model::Level;
+use evtx_workbench::query;
 
-fn log() -> evtx_viewer::model::SessionData {
+fn log() -> evtx_workbench::model::SessionData {
     session(vec![
         event(
             "1",
