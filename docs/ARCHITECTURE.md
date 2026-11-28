@@ -7,8 +7,9 @@ no venv, no frontend framework and no UI build step.
 ```
 Browser (index.html + src/style.css + src/app.js)
   │
-  ├─ POST /upload ─────────────────────► axum streams the file to
-  │                                       /tmp/evtx_workbench_uploads, starts a parse task
+  ├─ POST /api/cases ────────────────────► validate path + hash evidence,
+  │                                        write case.json, start the parse
+  ├─ POST /api/cases/<id>/open ──────────► re-verify hashes, re-parse
   │
   ├─ GET  /status/<id> ────────────────► progress, counts, parse issues
   ├─ GET  /summary/<id> ───────────────► totals, level counts, top sources,
@@ -19,6 +20,38 @@ Browser (index.html + src/style.css + src/app.js)
   ├─ GET  /export/<id> ────────────────► filtered CSV
   └─ POST /mcp ────────────────────────► read-only MCP server (opt-in, token)
 ```
+
+There is no upload endpoint. The browser sends a **path**, the server validates
+it against the evidence roots, hashes the file, and stores only a reference in
+`case.json`.
+
+## Case storage
+
+| Module | Responsibility |
+|---|---|
+| `native/src/case.rs` | schema v1, manifest, `CaseStore` CRUD, quotas |
+| `native/src/evidence.rs` | allowlist, path validation, SHA-256, re-verification |
+| `native/src/annotation.rs` | star / tag / note cleaning and upsert |
+
+```
+~/.local/share/evtx_workbench/cases/<case-uuid>/
+└── case.json          # 0600, directory 0700, atomic write (temp + rename)
+```
+
+The manifest holds the canonical path and SHA-256 of every evidence file. No
+copy of an `.evtx` file is ever made. `CaseStore` serialises writers with a
+mutex, so a read-modify-write of `case.json` cannot interleave between two
+requests.
+
+Integrity is checked twice: when the case is opened, and again immediately
+before the parser opens the file. A mismatch marks the entry `tampered` in the
+manifest and refuses the parse, so the events in memory always correspond to the
+bytes the hash was taken from.
+
+Quotas are hard limits with no eviction: `EVTXWB_MAX_CASES` (20),
+`EVTXWB_MAX_EVIDENCE` (8), `EVTXWB_MAX_FILE` (2 GB) and `EVTXWB_TOTAL_BYTES`
+(20 GB). A request that would exceed one is refused with the limit and the env
+var in the message.
 
 ## Parsing
 
@@ -106,6 +139,9 @@ evtx_workbench/
 │   ├── src/
 │   │   ├── main.rs          # axum server, routes, session store, MCP gate
 │   │   ├── lib.rs           # library target (everything below, for tests)
+│   │   ├── case.rs          # case.json v1, CaseStore CRUD, quotas
+│   │   ├── evidence.rs      # allowlist, path validation, hashing, TOCTOU
+│   │   ├── annotation.rs    # star / tag / note
 │   │   ├── catalog.rs       # catalog parsing + lookup
 │   │   ├── findings.rs      # bundled rules + windowed evaluation
 │   │   ├── investigate.rs   # neighbours, failed-logon bursts, user logons
@@ -116,10 +152,10 @@ evtx_workbench/
 │   │   ├── timeline.rs      # volume histogram buckets
 │   │   ├── logon.rs         # 4624/4634 pairing
 │   │   ├── csvout.rs        # CSV export
-│   │   └── config.rs        # persisted MCP settings and token
+│   │   └── config.rs        # persisted MCP settings, token, evidence roots
 │   └── tests/               # integration tests, 3 small .evtx fixtures,
 │                            # an ignored filter benchmark
-├── docs/                    # MCP.md, QUERY.md, API.md, ARCHITECTURE.md
+├── docs/                    # MCP.md, QUERY.md, API.md, ARCHITECTURE.md, CASE_FORMAT.md
 ├── index.html               # UI markup
 ├── src/
 │   ├── style.css            # UI styles, served at /style.css
@@ -159,14 +195,13 @@ parsed fields. Raw XML is still not kept.
 
 ## Limitations
 
-- **Local use only.** The UI and REST endpoints have no authentication and no
-  CSRF protection; only `/mcp` is token-gated. `HOST` stays on loopback by
-  default. Deciding whether to protect REST when `HOST` is changed is still
-  open — see the note in `PLAN.md`.
-- **In-memory sessions.** Parsed events are lost on restart, and there is no
-  delete-session endpoint yet, so uploads stay in RAM until the process exits.
-- **Uploads are not cleaned up automatically.** Files live in `/tmp/evtx_workbench_uploads`
-  with mode `0600`.
+- **Local use only.** The UI and REST endpoints have no authentication; only
+  `/mcp` is token-gated. `HOST` stays on loopback by default. Case writes do
+  reject a foreign `Origin`, which covers the browser CSRF case.
+- **In-memory sessions.** Parsed events are lost on restart. `case.json` keeps
+  the paths and hashes, so reopening a case re-parses from the original files.
+- **Path-only by design.** The case records absolute local paths, so a case is
+  not portable to another machine (bundle export is a later decision).
 - **No MCP progress notifications** — rmcp 3.12 does not pass the request context
   to tool handlers.
 - **Dark theme only**, and the findings rules are not yet surfaced in the UI.

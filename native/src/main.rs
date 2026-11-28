@@ -3,33 +3,38 @@
 //! Serves the single-page UI and every API endpoint, with parsing and indexing
 //! done natively. Identity constants live in `identity` so the fork stays
 //! isolated from the fast viewer.
+//!
+//! There is **no upload endpoint**: evidence is a reference to an `.evtx` file
+//! that already exists at a path inside the configured evidence roots. The case
+//! store owns manifests only; the files it references are never written to and
+//! never deleted.
 
-use evtx_workbench::{catalog, config, csvout, identity, logon, mcp, model, parse, query};
+use evtx_workbench::{
+    case, catalog, config, csvout, evidence, identity, logon, mcp, model, parse, query,
+};
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
-use std::path::{Path as FsPath, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::tower::{
     StreamableHttpServerConfig, StreamableHttpService,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::io::AsyncWriteExt;
 
 use crate::model::{
     DetailOut, EventsOut, LogonReport, ParseIssue, RowOut, Session, Status, SummaryOut, TopEventId,
 };
 
-const UPLOAD_DIR: &str = identity::UPLOAD_DIR;
 const PER_PAGE_MAX: usize = 1000;
 
 #[derive(Clone)]
@@ -38,41 +43,8 @@ struct AppState {
     root: Arc<PathBuf>,
     mcp: Arc<mcp::McpControl>,
     catalog: &'static catalog::Catalog,
-}
-
-// ---------------------------------------------------------------------------
-// Upload lifecycle
-// ---------------------------------------------------------------------------
-
-/// The upload directory must stay private even when it already exists with a
-/// looser mode from an older run.
-async fn prepare_upload_dir(dir: &FsPath) -> std::io::Result<()> {
-    tokio::fs::create_dir_all(dir).await?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).await?;
-    }
-    Ok(())
-}
-
-/// One file at a time: drop the old in-memory sessions and remove every
-/// leftover `.evtx` before accepting a new upload. Sessions live only in RAM,
-/// so a file left in this directory is already orphaned.
-async fn reset_uploads(state: &AppState, dir: &FsPath) {
-    state.mcp.clear_sessions();
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("evtx") {
-            continue;
-        }
-        if let Err(e) = tokio::fs::remove_file(&path).await {
-            eprintln!("could not remove old upload {}: {e}", path.display());
-        }
-    }
+    cases: Arc<case::CaseStore>,
+    allowlist: Arc<evidence::Allowlist>,
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +92,591 @@ fn run_parse(session: Arc<Session>) {
     }
 }
 
+/// Parses one evidence entry of a case and writes the outcome back into the
+/// manifest.
+///
+/// The hash is checked again here, immediately before the parser opens the
+/// file. `open` already checked it, but the file can change in between — this is
+/// the TOCTOU gate, and a mismatch refuses to parse rather than parsing bytes
+/// that are not the evidence the case recorded.
+fn spawn_case_parse(
+    store: Arc<case::CaseStore>,
+    allowlist: Arc<evidence::Allowlist>,
+    case_id: String,
+    ev: case::EvidenceRef,
+    session: Arc<Session>,
+) {
+    tokio::task::spawn_blocking(move || {
+        let integrity = evidence::verify(&ev.path, &ev.sha256, &allowlist);
+        if integrity != evidence::Integrity::Ok {
+            {
+                let mut st = session.state.write().unwrap();
+                st.status = Status::Error;
+                st.phase = "error";
+                st.percent = Some(0);
+                st.error = integrity.detail();
+            }
+            let _ = store.set_parse(&case_id, &ev.id, integrity.as_str(), 0, 0);
+            return;
+        }
+
+        run_parse(Arc::clone(&session));
+
+        let (status, events, errors) = {
+            let st = session.state.read().unwrap();
+            match st.status {
+                Status::Done => {
+                    let data = st.data.clone();
+                    match data {
+                        Some(data) => ("ready", data.len() as u64, data.errors),
+                        None => ("ready", st.parsed, 0),
+                    }
+                }
+                _ => ("error", 0, 0),
+            }
+        };
+        let _ = store.set_parse(&case_id, &ev.id, status, events, errors);
+    });
+}
+
+/// Creates the in-memory session for one evidence entry and starts its parse.
+fn start_evidence(state: &AppState, case_id: &str, ev: &case::EvidenceRef) {
+    let session = Arc::new(Session::with_case(
+        PathBuf::from(&ev.path),
+        ev.label.clone(),
+        case_id.to_string(),
+    ));
+    state
+        .sessions
+        .write()
+        .unwrap()
+        .insert(ev.id.clone(), Arc::clone(&session));
+    spawn_case_parse(
+        Arc::clone(&state.cases),
+        Arc::clone(&state.allowlist),
+        case_id.to_string(),
+        ev.clone(),
+        session,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Case errors -> HTTP
+// ---------------------------------------------------------------------------
+
+/// Case errors carry the reason the UI must show, so the JSON body names both
+/// the machine-readable kind and the human message. The allowlist roots and the
+/// TAMPER hashes are included where they explain the refusal.
+fn case_err(error: case::CaseError) -> Response {
+    let status = match error.kind() {
+        case::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+        case::ErrorKind::BadRequest => StatusCode::BAD_REQUEST,
+        case::ErrorKind::Forbidden => StatusCode::FORBIDDEN,
+        case::ErrorKind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        case::ErrorKind::Conflict => StatusCode::CONFLICT,
+        case::ErrorKind::Unprocessable => StatusCode::UNPROCESSABLE_ENTITY,
+        case::ErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let mut body = json!({ "error": error.message(), "kind": status_name(error.kind()) });
+    if let case::CaseError::OutsideAllowlist { roots, .. } = &error {
+        body["allowed_roots"] = json!(roots);
+    }
+    if let case::CaseError::Tampered { expected, actual } = &error {
+        body["state"] = json!("TAMPER");
+        body["expected_sha256"] = json!(expected);
+        body["actual_sha256"] = json!(actual);
+    }
+    (status, Json(body)).into_response()
+}
+
+fn status_name(kind: case::ErrorKind) -> &'static str {
+    match kind {
+        case::ErrorKind::NotFound => "not_found",
+        case::ErrorKind::BadRequest => "invalid",
+        case::ErrorKind::Forbidden => "forbidden",
+        case::ErrorKind::TooLarge => "too_large",
+        case::ErrorKind::Conflict => "conflict",
+        case::ErrorKind::Unprocessable => "unprocessable",
+        case::ErrorKind::Internal => "internal",
+    }
+}
+
+fn err(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Case REST API
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct NewCaseBody {
+    title: String,
+    /// One `.evtx` path; the first evidence of the case.
+    path: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Deserialize)]
+struct NewEvidenceBody {
+    path: String,
+    #[serde(default)]
+    label: String,
+}
+
+/// Live parse state of one evidence entry, merged over the manifest.
+#[derive(Serialize)]
+struct EvidenceLive {
+    id: String,
+    status: String,
+    percent: Option<u8>,
+    parsed: u64,
+    total: usize,
+    phase: &'static str,
+    error: String,
+}
+
+#[derive(Serialize)]
+struct CaseOut {
+    #[serde(flatten)]
+    manifest: case::CaseManifest,
+    /// Present when the case is open in this process (sessions are in RAM).
+    live: Vec<EvidenceLive>,
+    /// Every root evidence may come from, so the UI can explain a rejection.
+    allowed_roots: Vec<String>,
+}
+
+fn case_out(state: &AppState, manifest: case::CaseManifest) -> CaseOut {
+    let live = manifest
+        .evidence
+        .iter()
+        .map(|ev| match state.sessions.read().unwrap().get(&ev.id).cloned() {
+            Some(session) => {
+                let st = session.state.read().unwrap();
+                EvidenceLive {
+                    id: ev.id.clone(),
+                    status: match st.status {
+                        Status::Parsing => "parsing".to_string(),
+                        Status::Done => "ready".to_string(),
+                        Status::Error => "error".to_string(),
+                    },
+                    percent: st.percent,
+                    parsed: st.parsed,
+                    total: st.data.as_ref().map(|d| d.len()).unwrap_or(0),
+                    phase: st.phase,
+                    error: st.error.clone(),
+                }
+            }
+            None => EvidenceLive {
+                id: ev.id.clone(),
+                status: ev.parse.status.clone(),
+                percent: None,
+                parsed: ev.parse.events,
+                total: 0,
+                phase: "idle",
+                error: String::new(),
+            },
+        })
+        .collect();
+    CaseOut {
+        manifest,
+        live,
+        allowed_roots: state.allowlist.describe(),
+    }
+}
+
+/// Every write endpoint shares the `/mcp` Origin rule: a foreign browser page
+/// must not be able to create, rename or delete a case on `127.0.0.1:5001`.
+/// Requests without `Origin` (curl, the test harness) pass.
+fn cross_origin(state: &AppState, headers: &HeaderMap) -> bool {
+    !state.mcp.origin_allowed(headers)
+}
+
+/// Validates the path, hashes the file and stores the reference. Blocking work:
+/// the caller wraps it in `spawn_blocking`.
+fn prepare_evidence(
+    raw_path: &str,
+    label: &str,
+    store: &case::CaseStore,
+    allowlist: &evidence::Allowlist,
+) -> Result<case::EvidenceRef, case::CaseError> {
+    let valid = evidence::validate(raw_path, allowlist, store.quotas().max_file_bytes)?;
+    let sha256 = evidence::sha256_file(&valid.path)
+        .map_err(|e| case::CaseError::Invalid(format!("cannot hash {}: {e}", valid.path.display())))?;
+    let label = if label.trim().is_empty() {
+        valid.original_name.clone()
+    } else {
+        label.to_string()
+    };
+    Ok(case::EvidenceRef {
+        id: uuid::Uuid::new_v4().to_string(),
+        label: case::clean_label(&label, &valid.original_name),
+        path: valid.path.display().to_string(),
+        original_name: valid.original_name,
+        sha256,
+        size: valid.size,
+        added_at: chrono::Utc::now().timestamp(),
+        parse: case::ParseState::pending(),
+    })
+}
+
+async fn create_case(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<NewCaseBody>,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let title = body.title;
+    let path = body.path;
+    let label = body.label;
+    let store = Arc::clone(&state.cases);
+    let allowlist = Arc::clone(&state.allowlist);
+
+    let prepared = tokio::task::spawn_blocking(move || -> Result<case::CaseManifest, case::CaseError> {
+        let ev = prepare_evidence(&path, &label, &store, &allowlist)?;
+        let manifest = store.create(&title)?;
+        match store.add_evidence(&manifest.case_id, ev) {
+            Ok(manifest) => Ok(manifest),
+            Err(e) => {
+                // Never leave a half-made case behind: if the evidence could
+                // not be attached, the manifest goes too.
+                let _ = store.delete(&manifest.case_id);
+                Err(e)
+            }
+        }
+    })
+    .await;
+
+    let manifest = match prepared {
+        Ok(Ok(manifest)) => manifest,
+        Ok(Err(e)) => return case_err(e),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    for ev in &manifest.evidence {
+        start_evidence(&state, &manifest.case_id, ev);
+    }
+    (StatusCode::CREATED, Json(case_out(&state, manifest))).into_response()
+}
+
+async fn list_cases(State(state): State<AppState>) -> Response {
+    match state.cases.list() {
+        Ok(rows) => Json(json!({ "cases": rows, "total": rows.len() })).into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
+async fn get_case(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.cases.load(&id) {
+        Ok(manifest) => Json(case_out(&state, manifest)).into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
+async fn update_case(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(patch): Json<case::CasePatch>,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    match state.cases.update(&id, patch) {
+        Ok(manifest) => {
+            // A rename must reach the live session too, or `list_sessions` over
+            // MCP would keep showing the old label until the case is reopened.
+            let sessions = state.sessions.read().unwrap();
+            for ev in &manifest.evidence {
+                if let Some(session) = sessions.get(&ev.id) {
+                    session.set_label(&ev.label);
+                }
+            }
+            drop(sessions);
+            Json(case_out(&state, manifest)).into_response()
+        }
+        Err(e) => case_err(e),
+    }
+}
+
+/// Deletes the case directory and drops its sessions. The evidence files at the
+/// referenced paths are not touched — that is enforced here, not only in the UI.
+async fn delete_case(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+    if let Err(e) = state.cases.delete(&id) {
+        return case_err(e);
+    }
+    let mut sessions = state.sessions.write().unwrap();
+    for ev in &manifest.evidence {
+        sessions.remove(&ev.id);
+    }
+    Json(json!({
+        "deleted": id,
+        "evidence_files_deleted": 0,
+        "evidence_paths_kept": manifest.evidence.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+/// Opens a case: verifies every evidence hash, updates the manifest status, and
+/// parses whatever is not already loaded in this process.
+async fn open_case(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+
+    let store = Arc::clone(&state.cases);
+    let allowlist = Arc::clone(&state.allowlist);
+    let checks: Vec<(case::EvidenceRef, evidence::Integrity)> = {
+        let entries = manifest.evidence.clone();
+        let store = Arc::clone(&store);
+        let allowlist = Arc::clone(&allowlist);
+        let case_id = id.clone();
+        match tokio::task::spawn_blocking(move || {
+            entries
+                .into_iter()
+                .map(|ev| {
+                    let integrity = evidence::verify(&ev.path, &ev.sha256, &allowlist);
+                    // A verified entry keeps its recorded counts; anything else
+                    // is rewritten to the failure state so the manifest never
+                    // claims a parse of bytes that are no longer there.
+                    let (events, errors) = if integrity == evidence::Integrity::Ok {
+                        (ev.parse.events, ev.parse.errors)
+                    } else {
+                        (0, 0)
+                    };
+                    let _ = store.set_parse(&case_id, &ev.id, integrity.as_str(), events, errors);
+                    (ev, integrity)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        {
+            Ok(checks) => checks,
+            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        }
+    };
+
+    for (ev, integrity) in checks {
+        if integrity != evidence::Integrity::Ok {
+            // Drop a stale session: it would serve bytes the hash no longer
+            // matches. The status stays in the manifest so the UI can explain.
+            state.sessions.write().unwrap().remove(&ev.id);
+            continue;
+        }
+        let already_loaded = state
+            .sessions
+            .read()
+            .unwrap()
+            .get(&ev.id)
+            .map(|s| s.state.read().unwrap().status == Status::Done)
+            .unwrap_or(false);
+        if already_loaded {
+            continue;
+        }
+        start_evidence(&state, &id, &ev);
+    }
+
+    match state.cases.load(&id) {
+        Ok(manifest) => Json(case_out(&state, manifest)).into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
+/// Closes the case in this process: sessions go away, the manifest stays.
+async fn close_case(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+    let mut sessions = state.sessions.write().unwrap();
+    for ev in &manifest.evidence {
+        sessions.remove(&ev.id);
+    }
+    Json(json!({ "closed": id, "evidence_count": manifest.evidence.len() })).into_response()
+}
+
+async fn add_evidence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<NewEvidenceBody>,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    if let Err(e) = state.cases.load(&id) {
+        return case_err(e);
+    }
+
+    let store = Arc::clone(&state.cases);
+    let allowlist = Arc::clone(&state.allowlist);
+    let case_id = id.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let ev = prepare_evidence(&body.path, &body.label, &store, &allowlist)?;
+        store.add_evidence(&case_id, ev)
+    })
+    .await;
+
+    let manifest = match prepared {
+        Ok(Ok(manifest)) => manifest,
+        Ok(Err(e)) => return case_err(e),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    if let Some(ev) = manifest.evidence.last() {
+        start_evidence(&state, &id, ev);
+    }
+    (StatusCode::CREATED, Json(case_out(&state, manifest))).into_response()
+}
+
+/// Removes the reference and its session. The file at `path` stays.
+async fn remove_evidence(
+    State(state): State<AppState>,
+    Path((id, eid)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+    let Some(ev) = manifest.evidence(&eid).cloned() else {
+        return err(StatusCode::NOT_FOUND, "evidence not found in this case");
+    };
+    match state.cases.remove_evidence(&id, &eid) {
+        Ok(manifest) => {
+            state.sessions.write().unwrap().remove(&eid);
+            Json(json!({
+                "removed": eid,
+                "file_deleted": false,
+                "path_kept": ev.path,
+                "case": case_out(&state, manifest),
+            }))
+            .into_response()
+        }
+        Err(e) => case_err(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Notebook: annotations and saved searches
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AnnotationBody {
+    session_id: String,
+    /// Accepted as a number, as the schema stores it. The string form the UI
+    /// holds is converted before the call.
+    record_id: u64,
+    #[serde(default)]
+    starred: bool,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
+struct SavedSearchBody {
+    name: String,
+    filter: String,
+}
+
+/// Star / tag / note one record. Writing an annotation that carries nothing
+/// removes it, so un-starring is the same call with `starred: false`.
+async fn put_annotation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<AnnotationBody>,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let annotation = case::Annotation {
+        session_id: body.session_id,
+        record_id: body.record_id,
+        starred: body.starred,
+        tags: body.tags,
+        note: body.note,
+    };
+    match state.cases.upsert_annotation(&id, annotation) {
+        Ok(manifest) => Json(json!({
+            "annotations": manifest.annotations,
+            "total": manifest.annotations.len(),
+        }))
+        .into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
+async fn put_saved_search(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<SavedSearchBody>,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    match state.cases.upsert_saved_search(&id, &body.name, &body.filter) {
+        Ok(manifest) => Json(json!({
+            "saved_searches": manifest.saved_searches,
+            "total": manifest.saved_searches.len(),
+        }))
+        .into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
+async fn remove_saved_search(
+    State(state): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    match state.cases.remove_saved_search(&id, &name) {
+        Ok(manifest) => Json(json!({
+            "saved_searches": manifest.saved_searches,
+            "total": manifest.saved_searches.len(),
+        }))
+        .into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -148,81 +705,6 @@ async fn style_css(State(state): State<AppState>) -> Response {
 
 async fn app_js(State(state): State<AppState>) -> Response {
     serve_root_file(&state, "src/app.js", "text/javascript; charset=utf-8").await
-}
-
-async fn upload(State(state): State<AppState>, mut multipart: Multipart) -> Response {
-    while let Some(field) = match multipart.next_field().await {
-        Ok(f) => f,
-        Err(_) => return err(StatusCode::BAD_REQUEST, "Malformed upload"),
-    } {
-        if field.name() != Some("file") {
-            continue;
-        }
-        let filename = field.file_name().unwrap_or("").to_string();
-        if !filename.to_lowercase().ends_with(".evtx") {
-            return err(StatusCode::BAD_REQUEST, "Only .evtx files allowed");
-        }
-
-        let session_id = uuid::Uuid::new_v4().to_string();
-        if let Err(e) = prepare_upload_dir(FsPath::new(UPLOAD_DIR)).await {
-            return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-        }
-        reset_uploads(&state, FsPath::new(UPLOAD_DIR)).await;
-        let filepath = FsPath::new(UPLOAD_DIR).join(format!("{session_id}.evtx"));
-        // `create_new` refuses to reuse an existing path, and the file is only
-        // readable by this user for as long as it lives.
-        let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut out = match options.open(&filepath).await {
-            Ok(f) => f,
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        };
-
-        let mut field = field;
-        loop {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    if let Err(e) = out.write_all(&chunk).await {
-                        return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => return err(StatusCode::BAD_REQUEST, "Malformed upload"),
-            }
-        }
-        drop(out);
-
-        let session = Arc::new(Session::new(filepath, upload_label(&filename)));
-        state
-            .sessions
-            .write()
-            .unwrap()
-            .insert(session_id.clone(), Arc::clone(&session));
-
-        tokio::task::spawn_blocking(move || run_parse(session));
-
-        return Json(json!({ "session_id": session_id })).into_response();
-    }
-
-    err(StatusCode::BAD_REQUEST, "No file")
-}
-
-fn err(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
-}
-
-/// Keeps only the file name of an upload, so `list_sessions` can show it.
-fn upload_label(filename: &str) -> String {
-    let normalized = filename.replace('\\', "/");
-    let base = normalized.rsplit('/').next().unwrap_or("").trim();
-    let cleaned: String = base.chars().filter(|c| !c.is_control()).take(200).collect();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        "upload.evtx".to_string()
-    } else {
-        cleaned
-    }
 }
 
 fn get_session(state: &AppState, id: &str) -> Option<Arc<Session>> {
@@ -468,6 +950,12 @@ fn persist_mcp(state: &AppState) {
     let cfg = config::McpConfig {
         mcp_enabled: state.mcp.is_enabled(),
         mcp_token: state.mcp.token(),
+        evidence_roots: state
+            .allowlist
+            .roots()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
     };
     if let Err(e) = config::save(&cfg) {
         eprintln!("evtx_workbench: cannot save MCP config: {e}");
@@ -476,13 +964,6 @@ fn persist_mcp(state: &AppState) {
 
 async fn mcp_status(State(state): State<AppState>) -> Response {
     Json(state.mcp.status()).into_response()
-}
-
-/// The control endpoints change state, so they get the same Origin rule as
-/// `/mcp`: a hostile page on `127.0.0.1:5001` must not be able to toggle the
-/// agent gateway. Requests without `Origin` (curl, tests) are allowed.
-fn cross_origin(headers: &HeaderMap, control: &mcp::McpControl) -> bool {
-    !control.origin_allowed(headers)
 }
 
 fn forbidden_origin() -> Response {
@@ -494,7 +975,7 @@ fn forbidden_origin() -> Response {
 }
 
 async fn mcp_enable(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&headers, &state.mcp) {
+    if cross_origin(&state, &headers) {
         return forbidden_origin();
     }
     if let Some(reason) = state.mcp.blocked_reason {
@@ -516,7 +997,7 @@ async fn mcp_enable(State(state): State<AppState>, headers: HeaderMap) -> Respon
 }
 
 async fn mcp_disable(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&headers, &state.mcp) {
+    if cross_origin(&state, &headers) {
         return forbidden_origin();
     }
     state.mcp.set_enabled(false);
@@ -527,7 +1008,7 @@ async fn mcp_disable(State(state): State<AppState>, headers: HeaderMap) -> Respo
 }
 
 async fn mcp_rotate(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&headers, &state.mcp) {
+    if cross_origin(&state, &headers) {
         return forbidden_origin();
     }
     if let Some(reason) = state.mcp.blocked_reason {
@@ -551,7 +1032,7 @@ async fn mcp_rotate(State(state): State<AppState>, headers: HeaderMap) -> Respon
 /// that issues a new token and drops established sessions; reveal is safe after
 /// a browser reload, where the UI only remembers the masked value.
 async fn mcp_reveal(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&headers, &state.mcp) {
+    if cross_origin(&state, &headers) {
         return forbidden_origin();
     }
     Json(json!({"token": state.mcp.token(), "enabled": state.mcp.is_enabled()})).into_response()
@@ -626,13 +1107,33 @@ fn build_app(
         .route("/", get(index))
         .route("/style.css", get(style_css))
         .route("/app.js", get(app_js))
-        .route("/upload", post(upload))
         .route("/status/{id}", get(status))
         .route("/summary/{id}", get(summary))
         .route("/events/{id}", get(events))
         .route("/event_detail/{id}/{rid}", get(event_detail))
         .route("/logon_sessions/{id}", get(logon_sessions))
         .route("/export/{id}", get(export_csv))
+        .route("/api/cases", get(list_cases).post(create_case))
+        .route(
+            "/api/cases/{id}",
+            get(get_case).put(update_case).delete(delete_case),
+        )
+        .route("/api/cases/{id}/open", post(open_case))
+        .route("/api/cases/{id}/close", post(close_case))
+        .route("/api/cases/{id}/evidence", post(add_evidence))
+        .route(
+            "/api/cases/{id}/evidence/{eid}",
+            delete(remove_evidence),
+        )
+        .route("/api/cases/{id}/annotations", put(put_annotation))
+        .route(
+            "/api/cases/{id}/saved-searches",
+            put(put_saved_search),
+        )
+        .route(
+            "/api/cases/{id}/saved-searches/{name}",
+            delete(remove_saved_search),
+        )
         .route("/api/mcp/status", get(mcp_status))
         .route("/api/mcp/enable", post(mcp_enable))
         .route("/api/mcp/disable", post(mcp_disable))
@@ -645,9 +1146,6 @@ fn build_app(
                 async move { mcp_entry(state, service, req).await }
             }),
         )
-        // Event logs are routinely hundreds of MB; the upload is streamed to
-        // disk, so the default 2 MB extractor limit does not apply here.
-        .layer(DefaultBodyLimit::disable())
         .with_state(state)
 }
 
@@ -674,7 +1172,7 @@ async fn main() {
         .unwrap_or(identity::DEFAULT_PORT);
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
 
-    // MCP config: file first, then the environment overrides.
+    // Config file first, then the environment overrides.
     let mut cfg = config::load();
     if let Ok(v) = std::env::var("EVTXWB_MCP") {
         match v.trim().to_ascii_lowercase().as_str() {
@@ -707,6 +1205,12 @@ async fn main() {
         }
     }
 
+    let store = case::CaseStore::new(case::cases_dir(), case::Quotas::from_env());
+    if let Err(e) = store.ensure_layout() {
+        eprintln!("evtx_workbench: cannot prepare case storage: {}", e.message());
+    }
+    let allowlist = evidence::Allowlist::resolve(&cfg.evidence_roots);
+
     let state = AppState {
         sessions: Arc::new(std::sync::RwLock::new(HashMap::new())),
         root: Arc::new(root),
@@ -717,6 +1221,8 @@ async fn main() {
             port,
         )),
         catalog: catalog::Catalog::bundled(),
+        cases: Arc::new(store),
+        allowlist: Arc::new(allowlist),
     };
 
     let mcp_service = new_mcp_service(&state.sessions);
@@ -769,18 +1275,62 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    fn test_state(enabled: bool) -> AppState {
-        AppState {
-            sessions: Arc::new(std::sync::RwLock::new(HashMap::new())),
-            root: Arc::new(PathBuf::from(".")),
-            mcp: Arc::new(mcp::McpControl::new(
-                enabled,
-                "evtx_testtoken".to_string(),
-                None,
-                identity::DEFAULT_PORT,
-            )),
-            catalog: catalog::Catalog::bundled(),
+    struct TestEnv {
+        state: AppState,
+        /// Directory the case store writes to; removed by `Drop`.
+        cases: PathBuf,
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.cases);
         }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("evtxwb_{tag}_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name)
+    }
+
+    /// A state whose evidence roots are exactly `roots`, so no test depends on
+    /// `HOME` or on the working directory.
+    fn env_with(roots: &[&std::path::Path], quotas: case::Quotas, enabled: bool) -> TestEnv {
+        let cases = temp_dir("cases");
+        TestEnv {
+            state: AppState {
+                sessions: Arc::new(std::sync::RwLock::new(HashMap::new())),
+                root: Arc::new(PathBuf::from("..")),
+                mcp: Arc::new(mcp::McpControl::new(
+                    enabled,
+                    "evtx_testtoken".to_string(),
+                    None,
+                    identity::DEFAULT_PORT,
+                )),
+                catalog: catalog::Catalog::bundled(),
+                cases: Arc::new(case::CaseStore::new(cases.clone(), quotas)),
+                allowlist: Arc::new(evidence::Allowlist::from_list(
+                    roots.iter().map(|p| p.display().to_string()),
+                )),
+            },
+            cases,
+        }
+    }
+
+    fn test_env() -> TestEnv {
+        let fixtures = fixture("").parent().map(|p| p.to_path_buf()).unwrap();
+        env_with(&[&fixtures], case::Quotas::default(), false)
+    }
+
+    fn test_state(enabled: bool) -> AppState {
+        env_with(&[], case::Quotas::default(), enabled).state.clone()
     }
 
     fn test_app(state: AppState) -> Router {
@@ -802,6 +1352,36 @@ mod tests {
             builder = builder.header(header::ORIGIN, origin);
         }
         builder.body(Body::empty()).unwrap()
+    }
+
+    fn json_request(method: &str, uri: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn body_json(response: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// Creates a case through the real endpoint and returns its manifest JSON.
+    async fn create_case(app: Router, path: &str) -> (StatusCode, serde_json::Value) {
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                "/api/cases",
+                json!({ "title": "INC-2026-0142", "path": path }),
+            ))
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, body_json(response).await)
     }
 
     #[tokio::test]
@@ -928,47 +1508,313 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
+    // -----------------------------------------------------------------------
+    // Case REST: create / open / delete by path
+    // -----------------------------------------------------------------------
+
     #[tokio::test]
-    async fn upload_dir_is_private() {
-        let dir = std::env::temp_dir().join(format!("workbench_dir_test_{}", uuid::Uuid::new_v4()));
-        prepare_upload_dir(&dir).await.unwrap();
+    async fn create_case_from_a_path_hashes_the_file_and_starts_parsing() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx");
+
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["schema_version"], 1);
+        assert_eq!(body["title"], "INC-2026-0142");
+        assert_eq!(body["timezone"], "UTC");
+        let evidence = &body["evidence"][0];
+        assert_eq!(evidence["original_name"], path.file_name().unwrap().to_str().unwrap());
+        assert_eq!(evidence["sha256"].as_str().unwrap().len(), 64);
+        assert!(evidence["size"].as_u64().unwrap() > 0);
+        assert!(evidence["path"].as_str().unwrap().starts_with('/'));
+        assert_eq!(evidence["parse"]["status"], "pending");
+        // The manifest is on disk, mode 0600, in a 0700 directory.
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let manifest = env.cases.join(&case_id).join("case.json");
+        assert!(manifest.exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700);
+            let mode = std::fs::metadata(&manifest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            let dir_mode = std::fs::metadata(env.cases.join(&case_id))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        // The evidence file itself is untouched and still where it was.
+        assert!(path.exists());
     }
 
     #[tokio::test]
-    async fn new_upload_drops_old_sessions_and_files() {
-        let dir = std::env::temp_dir().join(format!("workbench_reset_test_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let old = dir.join("old.evtx");
-        let orphan = dir.join("orphan.evtx");
-        let other = dir.join("notes.txt");
-        std::fs::write(&old, b"old").unwrap();
-        std::fs::write(&orphan, b"orphan").unwrap();
-        std::fs::write(&other, b"keep").unwrap();
+    async fn a_changed_file_is_reported_as_tamper_and_not_parsed() {
+        let evidence_dir = temp_dir("evidence");
+        let file = evidence_dir.join("Security.evtx");
+        std::fs::copy(fixture("kerberos_pwd_spray_4771.evtx"), &file).unwrap();
 
-        let state = test_state(true);
-        state.mcp.note_session("old-session");
-        reset_uploads(&state, &dir).await;
+        let env = env_with(&[&evidence_dir], case::Quotas::default(), false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &file.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let expected = body["evidence"][0]["sha256"].as_str().unwrap().to_string();
 
-        assert_eq!(state.mcp.session_count(), 0);
-        assert!(!old.exists(), "old upload should be removed");
-        assert!(!orphan.exists(), "orphaned upload should be removed");
-        assert!(other.exists(), "unrelated files are not ours to delete");
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Rewrite the bytes after the hash was taken.
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes.push(0);
+        std::fs::write(&file, bytes).unwrap();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("POST", &format!("/api/cases/{case_id}/open"), None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["evidence"][0]["parse"]["status"], "tampered");
+        assert_eq!(body["evidence"][0]["parse"]["events"], 0);
+        // No session was created for the tampered entry, so nothing can serve
+        // bytes that no longer match the recorded hash.
+        assert_eq!(body["live"][0]["phase"], "idle");
+        let recorded = body["evidence"][0]["sha256"].as_str().unwrap();
+        assert_eq!(recorded, expected);
+
+        std::fs::remove_dir_all(&evidence_dir).unwrap();
     }
 
-    #[test]
-    fn upload_label_keeps_only_the_file_name() {
-        assert_eq!(upload_label("C:\\logs\\SECURITY.evtx"), "SECURITY.evtx");
-        assert_eq!(upload_label("../../etc/passwd"), "passwd");
-        assert_eq!(upload_label(""), "upload.evtx");
-        assert_eq!(upload_label(".."), "upload.evtx");
+    #[tokio::test]
+    async fn a_path_outside_the_allowlist_is_rejected_with_the_allowed_roots() {
+        let allowed = temp_dir("allowed");
+        let outside = temp_dir("outside");
+        let file = outside.join("Security.evtx");
+        std::fs::write(&file, b"x").unwrap();
+
+        let env = env_with(&[&allowed], case::Quotas::default(), false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &file.display().to_string()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["kind"], "forbidden");
+        assert!(body["error"].as_str().unwrap().contains("outside the allowed roots"));
+        let roots = body["allowed_roots"].as_array().unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!(roots[0].as_str().unwrap().contains("allowed"));
+        // Nothing was written: a rejected path must not leave a case behind.
+        assert_eq!(env.state.cases.list().unwrap().len(), 0);
+
+        std::fs::remove_dir_all(&allowed).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[tokio::test]
+    async fn deleting_a_case_removes_the_manifest_and_keeps_the_evidence_file() {
+        let evidence_dir = temp_dir("evidence");
+        let file = evidence_dir.join("Security.evtx");
+        std::fs::copy(fixture("DE_RDP_Tunneling_4624.evtx"), &file).unwrap();
+
+        let env = env_with(&[&evidence_dir], case::Quotas::default(), false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &file.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("DELETE", &format!("/api/cases/{case_id}"), None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["deleted"], case_id);
+        assert_eq!(body["evidence_files_deleted"], 0);
+        assert_eq!(body["evidence_paths_kept"][0], file.display().to_string());
+
+        assert!(!env.cases.join(&case_id).exists(), "manifest directory must be gone");
+        assert!(file.exists(), "the evidence file is not ours to delete");
+
+        std::fs::remove_dir_all(&evidence_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn removing_one_evidence_keeps_its_file_and_the_rest_of_the_case() {
+        let evidence_dir = temp_dir("evidence");
+        let first = evidence_dir.join("a.evtx");
+        let second = evidence_dir.join("b.evtx");
+        std::fs::copy(fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"), &first).unwrap();
+        std::fs::copy(fixture("DE_RDP_Tunneling_4624.evtx"), &second).unwrap();
+
+        let env = env_with(&[&evidence_dir], case::Quotas::default(), false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &first.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/evidence"),
+                json!({ "path": second.display().to_string(), "label": "SRV01" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = body_json(response).await;
+        assert_eq!(body["evidence"].as_array().unwrap().len(), 2);
+        let eid = body["evidence"][1]["id"].as_str().unwrap().to_string();
+        assert_eq!(body["evidence"][1]["label"], "SRV01");
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request(
+                "DELETE",
+                &format!("/api/cases/{case_id}/evidence/{eid}"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["file_deleted"], false);
+        assert_eq!(body["case"]["evidence"].as_array().unwrap().len(), 1);
+        assert!(first.exists() && second.exists(), "both files must stay on disk");
+
+        std::fs::remove_dir_all(&evidence_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_evidence_quota_refuses_an_extra_file_and_says_why() {
+        let evidence_dir = temp_dir("evidence");
+        let file = evidence_dir.join("Security.evtx");
+        std::fs::copy(fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"), &file).unwrap();
+
+        let quotas = case::Quotas {
+            max_evidence: 1,
+            ..case::Quotas::default()
+        };
+        let env = env_with(&[&evidence_dir], quotas, false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &file.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+
+        let other = evidence_dir.join("Other.evtx");
+        std::fs::copy(fixture("DE_RDP_Tunneling_4624.evtx"), &other).unwrap();
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/evidence"),
+                json!({ "path": other.display().to_string() }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = body_json(response).await;
+        assert_eq!(body["kind"], "conflict");
+        let message = body["error"].as_str().unwrap();
+        assert!(message.contains("max_evidence"), "{message}");
+        assert!(message.contains("EVTXWB_MAX_EVIDENCE"), "{message}");
+
+        std::fs::remove_dir_all(&evidence_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn case_writes_reject_a_foreign_origin() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("DE_RDP_Tunneling_4624.evtx");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/cases")
+                    .header(header::ORIGIN, "http://evil.example")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "title": "x", "path": path.display().to_string() }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(env.state.cases.list().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn close_case_drops_sessions_but_keeps_the_manifest() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let eid = body["evidence"][0]["id"].as_str().unwrap().to_string();
+        assert!(env.state.sessions.read().unwrap().contains_key(&eid));
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("POST", &format!("/api/cases/{case_id}/close"), None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(env.state.sessions.read().unwrap().is_empty());
+        assert!(env.cases.join(&case_id).join("case.json").exists());
+    }
+
+    #[tokio::test]
+    async fn listing_cases_returns_a_summary_row_per_case() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("GET", "/api/cases", None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["total"], 1);
+        let row = &body["cases"][0];
+        assert_eq!(row["title"], "INC-2026-0142");
+        assert_eq!(row["evidence_count"], 1);
+        assert_eq!(
+            row["evidence_labels"][0],
+            "CA_4624_4625_LogonType2_LogonProc_chrome.evtx"
+        );
+        assert!(row["parse_status"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_case_id_that_is_not_a_uuid_is_a_404_not_a_path() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        for uri in [
+            "/api/cases/..%2f..%2fetc",
+            "/api/cases/not-a-uuid",
+            "/api/cases/00000000-0000-0000-0000-000000000000",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request("GET", uri, None, None))
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    response.status(),
+                    StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST
+                ),
+                "{uri} returned {}",
+                response.status()
+            );
+        }
     }
 
     /// The UI is split into `index.html`, `src/style.css` and `src/app.js`;
@@ -1013,5 +1859,17 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
         }
+    }
+
+    /// There is no upload endpoint in the workbench: evidence is a path.
+    #[tokio::test]
+    async fn there_is_no_upload_endpoint() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("POST", "/upload", None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

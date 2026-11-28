@@ -80,19 +80,27 @@ EVTXWB_PORT=8080 ./run.sh    # another port
 ./run.sh doctor              # verify identity isolation from evtx_viewer
 ```
 
-> Do not run with `sudo`. The app only reads the file you upload and binds a local port.
-> Environment variables are namespaced (`EVTXWB_ROOT`, `EVTXWB_PORT`,
-> `EVTXWB_MCP`, `EVTXWB_MCP_TOKEN`, `EVTXWB_MCP_ALLOW_REMOTE`) so the fast viewer
-> cannot pick up this fork's settings by accident.
+> Do not run with `sudo`. The app only reads the `.evtx` files you point it at and
+> binds a local port. Environment variables are namespaced (`EVTXWB_ROOT`,
+> `EVTXWB_PORT`, `EVTXWB_MCP`, `EVTXWB_MCP_TOKEN`, `EVTXWB_MCP_ALLOW_REMOTE`,
+> `EVTXWB_EVIDENCE_ROOTS`) so the fast viewer cannot pick up this fork's settings
+> by accident.
 
-Open <http://localhost:5001> and drop a `.evtx` file onto the page. The server
-prints a banner with the exact URL to copy, so you do not have to guess the port.
+Open <http://localhost:5001>, name a case, and paste the path of an `.evtx` file
+that already exists on this machine. Nothing is uploaded or copied: the case
+stores the path and the file's SHA-256. The server prints a banner with the exact
+URL to copy, so you do not have to guess the port.
+
+Evidence paths must sit inside an allowed root: `$HOME` and the current
+directory by default, or whatever `EVTXWB_EVIDENCE_ROOTS` (colon-separated) /
+`evidence_roots` in `config.json` says.
 
 ---
 
 ## How you use it
 
-1. **Upload** — drag & drop; parsing runs in the background with chunk progress.
+1. **New case** — a name plus the path of an `.evtx` file; the server validates
+   the path, hashes the file and starts parsing with chunk progress.
 2. **Read the summary** — totals, severity split, and the volume histogram.
 3. **Narrow** — brush the timeline, type a query, or use the sidebar filters.
 4. **Inspect** — click a row for EventData, the original XML, and pivot buttons.
@@ -183,11 +191,12 @@ and is used with attribution under its terms of use.
 
 - **Local use only.** The UI and REST endpoints have no authentication; only
   `/mcp` is token-gated. Bind to `127.0.0.1` (the default).
-- **In-memory sessions.** Parsed events live in RAM and disappear on restart.
-- **One upload at a time.** A new upload drops the previous session and deletes
-  old `.evtx` files in `/tmp/evtx_workbench_uploads` (directory `0700`, files `0600`).
-  Files left after the last upload are still there after shutdown — remove the
-  directory when you are done.
+- **In-memory sessions.** Parsed events live in RAM and disappear on restart;
+  the case keeps the paths and hashes, so reopening re-parses the originals.
+- **Cases are local.** `case.json` stores canonical absolute paths, so a case is
+  not portable to another machine (see [docs/CASE_FORMAT.md](docs/CASE_FORMAT.md)).
+- **Deleting a case keeps the evidence.** Only the case directory is removed;
+  the `.evtx` files at the referenced paths are never touched.
 - **No MCP progress notifications** (rmcp 3.12 limitation); calls stay short instead.
 - **Dark theme only**, and the UI does not yet expose the findings rules — they
   are available to agents today and to the UI next.
@@ -201,7 +210,7 @@ and is used with attribution under its terms of use.
 | `cargo: command not found` | Install Rust (<https://rustup.rs>), re-run `./install.sh` |
 | Linker errors while building | Install a C toolchain (`build-essential` on Debian/Ubuntu) |
 | Port 5001 in use | `EVTXWB_PORT=8080 ./run.sh` |
-| Upload rejected | Only `.evtx` files are accepted |
+| Case rejected | The path must be absolute, end in `.evtx`, and resolve inside an evidence root |
 | Timeline is empty | The log has no parseable timestamps |
 | Agent cannot connect | Check **MCP** is on, the token is current, and the client points at `127.0.0.1` (not a container name) |
 

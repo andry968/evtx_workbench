@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
-    <title>DR.EVTX VIEWER</title>
+    <title>DR EVTX WORKBENCH</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234fb3c9' stroke-width='2'%3E%3Crect x='3' y='3' width='7' height='7'/%3E%3Crect x='14' y='3' width='7' height='7'/%3E%3Crect x='14' y='14' width='7' height='7'/%3E%3Crect x='3' y='14' width='7' height='7'/%3E%3C/svg%3E"
@@ -12,9 +12,9 @@
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <!-- Upload overlay -->
+    <!-- Path-only entry: no upload, the case references a file already on disk -->
     <div id="upload-overlay">
-      <div class="upload-box" id="drop-zone">
+      <div class="upload-box">
         <div class="upload-icon">
           <svg
             width="44"
@@ -32,17 +32,30 @@
             <polyline points="9,15 12,12 15,15" />
           </svg>
         </div>
-        <div class="upload-title">EVTX VIEWER</div>
+        <div class="upload-title">DR EVTX WORKBENCH</div>
         <div class="upload-sub">
-          Drop a Windows Event Log file here<br />or click to browse
+          New case from an .evtx file already on this machine.<br />
+          Nothing is uploaded or copied.
         </div>
-        <button
-          class="upload-file-btn"
-          onclick="document.getElementById('file-input').click()"
-        >
-          Open .evtx File
-        </button>
-        <input type="file" id="file-input" accept=".evtx" />
+        <form id="new-case-form" class="new-case-form">
+          <input
+            type="text"
+            id="case-title-input"
+            placeholder="Case name (e.g. INC-2026-0142)"
+            autocomplete="off"
+          />
+          <input
+            type="text"
+            id="case-path-input"
+            placeholder="/absolute/path/to/Security.evtx"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button class="upload-file-btn" type="submit" id="case-create-btn">
+            Open Case
+          </button>
+        </form>
+        <div class="upload-sub" id="case-error" style="color: var(--warn)"></div>
       </div>
     </div>
 
@@ -75,10 +88,10 @@
           <rect x="14" y="14" width="7" height="7" />
           <rect x="3" y="14" width="7" height="7" />
         </svg>
-        DR.EVTX VIEWER
+        DR EVTX WORKBENCH
       </div>
-      <div class="file-info" id="title-file-info">No file loaded</div>
-      <button class="upload-btn" onclick="openNewFile()">Open File</button>
+      <div class="file-info" id="title-file-info">No case open</div>
+      <button class="upload-btn" onclick="openNewFile()">New Case</button>
     </div>
 
     <!-- Summary strip -->

@@ -1,17 +1,32 @@
 # HTTP API
 
 All endpoints return JSON unless noted. The server binds to `127.0.0.1:5001` by
-default (`PORT` and `HOST` override that).
+default (`EVTXWB_PORT` and `HOST` override that).
 
 > The UI and these REST endpoints have **no authentication**. Keep `HOST` on
 > loopback. Only `/mcp` is token-gated — see [MCP.md](MCP.md).
+
+**There is no upload endpoint.** Evidence is a reference to an `.evtx` file that
+already exists at a path inside the configured evidence roots. The workbench
+never copies, writes or deletes those files.
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Serves `index.html` |
 | `GET` | `/style.css` | UI stylesheet from `src/style.css` |
 | `GET` | `/app.js` | UI script from `src/app.js` |
-| `POST` | `/upload` | Multipart upload, field `file`; returns `session_id` |
+| `POST` | `/api/cases` | New case from `title` + `path` (one evidence) |
+| `GET` | `/api/cases` | Case list with a summary row per case |
+| `GET` | `/api/cases/<case_id>` | Manifest plus live parse state |
+| `PUT` | `/api/cases/<case_id>` | Title, timezone, `ui_state`, evidence labels |
+| `DELETE` | `/api/cases/<case_id>` | Delete manifest + sessions; **evidence files stay** |
+| `POST` | `/api/cases/<case_id>/open` | Verify hashes, re-parse, return the case |
+| `POST` | `/api/cases/<case_id>/close` | Drop sessions; the manifest stays |
+| `POST` | `/api/cases/<case_id>/evidence` | Add evidence by `path` |
+| `DELETE` | `/api/cases/<case_id>/evidence/<eid>` | Remove the reference + session |
+| `PUT` | `/api/cases/<case_id>/annotations` | Star / tag / note one record |
+| `PUT` | `/api/cases/<case_id>/saved-searches` | Save a named filter |
+| `DELETE` | `/api/cases/<case_id>/saved-searches/<name>` | Delete a saved search |
 | `GET` | `/status/<session_id>` | Progress, phase, counts, parse issues |
 | `GET` | `/summary/<session_id>` | Totals, level counts, top sources, top event IDs, timeline |
 | `GET` | `/events/<session_id>` | Filtered, paginated events |
@@ -22,18 +37,65 @@ default (`PORT` and `HOST` override that).
 | `POST` | `/api/mcp/enable` | Turns MCP on; returns the full token once |
 | `POST` | `/api/mcp/disable` | Turns MCP off and drops MCP sessions |
 | `POST` | `/api/mcp/rotate` | Rotates the token; returns the new one once |
+| `POST` | `/api/mcp/reveal` | Re-shows the current token without rotating it |
 | `POST` | `/mcp` | MCP Streamable HTTP endpoint (bearer token required) |
 
-## Upload
+`session_id` **is** the evidence id from the case manifest, so every row can be
+traced back to the manifest entry it came from.
+
+## Cases
+
+Create a case from a path:
 
 ```bash
-curl -F "file=@Security.evtx" http://127.0.0.1:5001/upload
-# {"session_id":"…"}
+curl -X POST http://127.0.0.1:5001/api/cases \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"INC-2026-0142","path":"/home/ana/evidence/Security.evtx"}'
 ```
 
-Only names ending in `.evtx` are accepted. The file is written to
-`/tmp/evtx_workbench_uploads` with `create_new` and mode `0600`; the parse runs in the
-background.
+The path is checked before anything is written: it must be absolute (a leading
+`~` is expanded), end in `.evtx`, be a regular readable file, resolve — after
+symlinks — inside an evidence root, and fit `EVTXWB_MAX_FILE`. The file is then
+hashed and the reference is stored; parsing starts in the background.
+
+Rejections carry a machine-readable `kind` and the reason:
+
+```json
+{
+  "error": "evidence path /tmp/x/Security.evtx is outside the allowed roots (/home/ana); set EVTXWB_EVIDENCE_ROOTS to widen them",
+  "kind": "forbidden",
+  "allowed_roots": ["/home/ana"]
+}
+```
+
+| `kind` | Status | Cause |
+|---|---|---|
+| `invalid` | 400 | Not absolute, not `.evtx`, missing, unreadable, a directory, or already in the case |
+| `forbidden` | 403 | Path (or its symlink target) outside the evidence roots; foreign `Origin` |
+| `too_large` | 413 | File above `EVTXWB_MAX_FILE` |
+| `conflict` | 409 | A quota is full; a `TAMPER` blocked a parse |
+| `unprocessable` | 422 | `case.json` has an unknown `schema_version` or does not match v1 |
+| `not_found` | 404 | No such case, evidence or saved search |
+
+`POST /api/cases/<id>/open` re-hashes every evidence file. A file whose bytes
+changed gets `parse.status = "tampered"` and is **not** parsed; a missing file
+gets `"missing"`; a path that now resolves outside the roots gets
+`"untrusted_path"`. Nothing is repaired automatically and no stale session is
+kept.
+
+`DELETE /api/cases/<id>` removes the case directory only. The response states
+this explicitly:
+
+```json
+{
+  "deleted": "…uuid…",
+  "evidence_files_deleted": 0,
+  "evidence_paths_kept": ["/home/ana/evidence/Security.evtx"]
+}
+```
+
+All case writes apply the same `Origin` rule as `/mcp`: a foreign browser origin
+gets `403`, requests without `Origin` (curl) pass.
 
 ## Status
 
@@ -52,7 +114,7 @@ background.
 ```
 
 - `phase` is `queue`, `parsing`, `indexing` or `done`.
-- `percent` is `null` between upload and the first chunk.
+- `percent` is `null` until the first chunk is parsed.
 - `parse_issues` keeps up to 200 `{chunk, record_id, kind, message}` samples;
   `kind` is `chunk_read`, `chunk_parse`, `record`, `record_xml` or `extract`.
   `parse_error_count` counts every problem, including the ones not sampled.

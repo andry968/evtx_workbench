@@ -444,7 +444,7 @@ pub struct CatalogLookupData {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SummaryArgs {
-    /// Session id returned by `list_sessions` (or the upload response).
+    /// Session id returned by `list_sessions` (the evidence id of a case).
     pub session_id: String,
     /// Optional inclusive lower bound, epoch seconds; recomputes the timeline.
     pub from: Option<i64>,
@@ -645,7 +645,7 @@ impl EvtxMcp {
         let mut summary = summary_of(&data);
         summary.timeline = timeline_for(&data, args.from, args.to);
         if args.include_health == Some(true) {
-            summary.health = Some(parse_health_of(&session.label, &data));
+            summary.health = Some(parse_health_of(&session.label(), &data));
         }
         let total = data.len();
         Ok(envelope(
@@ -1613,7 +1613,7 @@ fn sessions_out(store: &Sessions) -> Result<Vec<SessionRow>, ErrorData> {
                 session.created_at,
                 SessionRow {
                     id: id.clone(),
-                    label: sanitize::clean(&session.label),
+                    label: sanitize::clean(&session.label()),
                     total,
                     errors,
                     first_time: first,
@@ -2203,7 +2203,7 @@ mod tests {
             "evil.evtx".to_string(),
         );
 
-        let health = parse_health_of(&session.label, &data);
+        let health = parse_health_of(&session.label(), &data);
         assert_eq!(health.chunks_total, 1);
         assert_eq!(health.chunks_failed, 0);
         assert_eq!(health.parsed_events, 3);
@@ -2242,7 +2242,7 @@ mod tests {
         assert_clean_json("row", &row_out(&data.events[0]));
         assert_clean_json("detail", &event_detail_of(&data, &data.events[1], false));
         assert_clean_json("summary", &summary_of(&data));
-        assert_clean_json("parse health", &parse_health_of(&session.label, &data));
+        assert_clean_json("parse health", &parse_health_of(&session.label(), &data));
         assert_clean_json("findings", &findings::evaluate(&data.events, None, None));
         assert_clean_json("bursts", &burst_findings(&data.events, 300, 2));
         assert_clean_json(
@@ -2277,7 +2277,7 @@ mod tests {
     }
 
     #[test]
-    fn session_labels_from_an_upload_are_sanitised() {
+    fn session_labels_from_a_case_are_sanitised() {
         let store: Sessions = Arc::new(RwLock::new(HashMap::new()));
         store.write().expect("store").insert(
             "s1".to_string(),

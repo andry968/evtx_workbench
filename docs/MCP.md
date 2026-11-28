@@ -201,8 +201,9 @@ Sanitisation changes text, so the MCP view is **not byte-exact evidence**:
 
 The unmodified record is still one click away in the UI (**Details (XML)** tab),
 in `GET /event_detail/<session_id>/<record_id>` (see [API.md](API.md)), and in the
-uploaded file in `/tmp/evtx_workbench_uploads`, which is the original bytes. Use those for
-forensic reporting; use MCP for reading and triage.
+evidence file itself — the path recorded in `case.json`, which the workbench never
+copies or modifies. Use those for forensic reporting; use MCP for reading and
+triage.
 
 ## Security model
 

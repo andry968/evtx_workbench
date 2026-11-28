@@ -1572,6 +1572,33 @@ tr.selected td {
 #file-input {
   display: none;
 }
+/* Path-only case form: the workbench never receives the file itself. */
+.new-case-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.new-case-form input {
+  width: 100%;
+  min-width: 340px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: 5px;
+  padding: 9px 11px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.new-case-form input:focus {
+  outline: none;
+  border-color: var(--accent2);
+}
+/* An empty error line would otherwise leave a gap under the button. */
+#case-error:empty {
+  display: none;
+}
 
 /* PROGRESS */
 #progress-overlay {

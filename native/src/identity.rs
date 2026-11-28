@@ -1,8 +1,8 @@
 //! Product identity for DR EVTX Workbench.
 //!
 //! These constants keep the fork isolated from the fast viewer (`evtx_viewer`):
-//! separate config, case storage, upload directory, port and MCP key. `doctor`
-//! verifies that the separation survives cherry-picks from upstream.
+//! separate config, case storage, port and MCP key. `doctor` verifies that the
+//! separation survives cherry-picks from upstream.
 
 pub const PRODUCT: &str = "DR EVTX Workbench";
 pub const BINARY: &str = "evtx-workbench";
@@ -10,7 +10,6 @@ pub const CONFIG_DIR: &str = "evtx_workbench";
 pub const CONFIG_DIR_FALLBACK: &str = ".config/evtx_workbench";
 pub const CONFIG_DIR_CWD: &str = ".evtx_workbench";
 pub const CASE_DIR: &str = ".local/share/evtx_workbench/cases";
-pub const UPLOAD_DIR: &str = "/tmp/evtx_workbench_uploads";
 pub const DEFAULT_PORT: u16 = 5001;
 pub const MCP_CLIENT_KEY: &str = "evtx-workbench";
 pub const MCP_SERVER_NAME: &str = "evtx-workbench";
@@ -25,7 +24,6 @@ pub fn check() -> (Vec<String>, bool) {
         format!("binary:       {BINARY}"),
         format!("config dir:   {CONFIG_DIR}"),
         format!("case dir:     {CASE_DIR}"),
-        format!("upload dir:   {UPLOAD_DIR}"),
         format!("default port: {DEFAULT_PORT}"),
         format!("MCP key:      {MCP_CLIENT_KEY}"),
     ];
@@ -36,7 +34,6 @@ pub fn check() -> (Vec<String>, bool) {
         CONFIG_DIR_FALLBACK,
         CONFIG_DIR_CWD,
         CASE_DIR,
-        UPLOAD_DIR,
         MCP_CLIENT_KEY,
         MCP_SERVER_NAME,
         BINARY,
@@ -63,7 +60,7 @@ pub fn check() -> (Vec<String>, bool) {
 
     if let Ok(home) = std::env::var("HOME") {
         if !home.trim().is_empty() {
-            let dir = std::path::Path::new(&home).join(CASE_DIR);
+            let dir = crate::case::cases_dir();
             #[cfg(unix)]
             if dir.exists() {
                 use std::os::unix::fs::PermissionsExt;
@@ -79,7 +76,7 @@ pub fn check() -> (Vec<String>, bool) {
                     Err(e) => lines.push(format!("ERROR: cannot stat case dir: {e}")),
                 }
             } else {
-                lines.push("case dir: not created yet (ok)".to_string());
+                lines.push(format!("case dir: not created yet (ok, {})", dir.display()));
             }
         }
     }
@@ -87,7 +84,7 @@ pub fn check() -> (Vec<String>, bool) {
     lines.push(if ok {
         "OK: workbench identity is isolated from evtx_viewer".to_string()
     } else {
-        "FAILED: workbench identity collides with evtx_viewer".to_string()
+        "FAILED: workbench identity check failed (see ERROR lines above)".to_string()
     });
     (lines, ok)
 }
@@ -112,7 +109,6 @@ mod tests {
             CONFIG_DIR_FALLBACK,
             CONFIG_DIR_CWD,
             CASE_DIR,
-            UPLOAD_DIR,
             MCP_CLIENT_KEY,
             MCP_SERVER_NAME,
             BINARY,

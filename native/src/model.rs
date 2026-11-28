@@ -232,8 +232,11 @@ pub struct State {
 
 pub struct Session {
     pub path: PathBuf,
-    /// Original upload file name, shown by `list_sessions` over MCP.
-    pub label: String,
+    /// Evidence label from the case manifest, shown by `list_sessions` over MCP.
+    /// Behind a lock because a rename in the case must reach the live session.
+    label: RwLock<String>,
+    /// Owning case, empty when the session was not created from a case.
+    pub case_id: String,
     pub created_at: std::time::SystemTime,
     pub state: RwLock<State>,
     pub logon: RwLock<Option<Arc<LogonReport>>>,
@@ -241,9 +244,16 @@ pub struct Session {
 
 impl Session {
     pub fn new(path: PathBuf, label: String) -> Session {
+        Session::with_case(path, label, String::new())
+    }
+
+    /// A session bound to one evidence entry of a case. The session id is the
+    /// evidence id, so every row can be traced back to the manifest.
+    pub fn with_case(path: PathBuf, label: String, case_id: String) -> Session {
         Session {
             path,
-            label,
+            label: RwLock::new(label),
+            case_id,
             created_at: std::time::SystemTime::now(),
             state: RwLock::new(State {
                 status: Status::Parsing,
@@ -254,6 +264,16 @@ impl Session {
                 data: None,
             }),
             logon: RwLock::new(None),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        self.label.read().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    pub fn set_label(&self, label: &str) {
+        if let Ok(mut current) = self.label.write() {
+            *current = label.to_string();
         }
     }
 

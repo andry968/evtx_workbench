@@ -1,4 +1,6 @@
 const state = {
+  caseId: null,
+  caseTitle: null,
   sessionId: null,
   page: 1,
   totalPages: 1,
@@ -24,30 +26,22 @@ const state = {
 
 let searchTimeout = null;
 
-// UPLOAD
-const dropZone = document.getElementById("drop-zone");
-const fileInput = document.getElementById("file-input");
+// CASE ENTRY (path only: the case references a file already on disk)
+const caseForm = document.getElementById("new-case-form");
 
-dropZone.addEventListener("dragover", (e) => {
-  e.preventDefault();
-  dropZone.classList.add("drag-over");
+caseForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  createCase();
 });
-dropZone.addEventListener("dragleave", () =>
-  dropZone.classList.remove("drag-over"),
-);
-dropZone.addEventListener("drop", (e) => {
-  e.preventDefault();
-  dropZone.classList.remove("drag-over");
-  const f = e.dataTransfer.files[0];
-  if (f && f.name.endsWith(".evtx")) uploadFile(f);
-});
-fileInput.addEventListener("change", () => {
-  if (fileInput.files[0]) uploadFile(fileInput.files[0]);
-});
+
+function showCaseError(message) {
+  document.getElementById("case-error").textContent = message || "";
+}
 
 function openNewFile() {
-  fileInput.value = "";
+  showCaseError("");
   document.getElementById("upload-overlay").style.display = "flex";
+  document.getElementById("case-title-input").focus();
 }
 
 function setProgress(pct, indeterminate) {
@@ -64,56 +58,63 @@ function setProgress(pct, indeterminate) {
   label.textContent = v + "%";
 }
 
-function uploadFile(file) {
-  document.getElementById("upload-overlay").style.display = "none";
+// No upload: the server only gets the path, validates it against the evidence
+// roots, hashes the file and starts the parse.
+async function createCase() {
+  const title = document.getElementById("case-title-input").value.trim();
+  const path = document.getElementById("case-path-input").value.trim();
+  if (!title) return showCaseError("Give the case a name.");
+  if (!path) return showCaseError("Paste the absolute path of an .evtx file.");
+  showCaseError("");
+
   const prog = document.getElementById("progress-overlay");
   prog.style.display = "flex";
-  document.getElementById("progress-title").textContent =
-    "Reading Event Log";
+  document.getElementById("progress-title").textContent = "Opening case";
   document.getElementById("progress-msg").textContent =
-    `Uploading ${file.name}...`;
-  document.getElementById("title-file-info").textContent = file.name;
-  setProgress(0, false);
+    "Validating the path and hashing the file...";
+  setProgress(0, true);
 
-  const fd = new FormData();
-  fd.append("file", file);
-
-  const xhr = new XMLHttpRequest();
-  xhr.open("POST", "/upload");
-
-  // Real upload progress: file -> server.
-  xhr.upload.onprogress = (e) => {
-    if (!e.lengthComputable) return;
-    const pct = (e.loaded / e.total) * 100;
-    setProgress(pct, false);
-    document.getElementById("progress-msg").textContent =
-      `Uploading ${file.name}... ${(e.loaded / 1048576).toFixed(1)} / ${(e.total / 1048576).toFixed(1)} MB`;
-  };
-
-  xhr.onerror = () => {
+  let response;
+  try {
+    response = await fetch("/api/cases", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, path }),
+    });
+  } catch (err) {
     prog.style.display = "none";
-    alert("Upload failed: network error");
-  };
+    return showCaseError("Cannot reach the server: " + err.message);
+  }
 
-  xhr.onload = () => {
-    let j = {};
-    try {
-      j = JSON.parse(xhr.responseText || "{}");
-    } catch (e) {}
-    if (xhr.status < 200 || xhr.status >= 300 || j.error) {
-      prog.style.display = "none";
-      alert("Upload failed: " + (j.error || xhr.status));
-      return;
-    }
-    state.sessionId = j.session_id;
-    document.getElementById("progress-title").textContent =
-      "Parsing Event Log";
-    document.getElementById("progress-msg").textContent =
-      "Starting parser...";
-    startPolling(j.session_id, prog, file.name);
-  };
+  let body = {};
+  try {
+    body = await response.json();
+  } catch (e) {}
 
-  xhr.send(fd);
+  if (!response.ok) {
+    prog.style.display = "none";
+    const roots = (body.allowed_roots || []).join(", ");
+    return showCaseError(
+      (body.error || "Could not open the case.") +
+        (roots ? ` Allowed roots: ${roots}` : ""),
+    );
+  }
+
+  const evidence = (body.evidence || [])[0];
+  if (!evidence) {
+    prog.style.display = "none";
+    return showCaseError("The case was created without evidence.");
+  }
+
+  state.caseId = body.case_id;
+  state.caseTitle = body.title;
+  state.sessionId = evidence.id;
+  document.getElementById("upload-overlay").style.display = "none";
+  document.getElementById("title-file-info").textContent =
+    `${body.title} — ${evidence.label}`;
+  document.getElementById("progress-title").textContent = "Parsing Event Log";
+  document.getElementById("progress-msg").textContent = "Starting parser...";
+  startPolling(evidence.id, prog, evidence.label);
 }
 
 function resetViewForNewFile() {

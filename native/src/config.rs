@@ -1,10 +1,10 @@
-//! Persisted MCP settings.
+//! Persisted settings.
 //!
 //! The file lives in `$XDG_CONFIG_HOME/evtx_workbench/config.json` (falling back to
 //! `$HOME/.config/evtx_workbench/config.json`), is written atomically and is only
 //! readable by the user. A broken file never stops the workbench: it is reported on
-//! stderr and treated as "MCP off, no token". The directory is private to the
-//! workbench so it cannot collide with the fast viewer's token.
+//! stderr and treated as "MCP off, no token, no extra evidence roots". The directory
+//! is private to the workbench so it cannot collide with the fast viewer's token.
 
 use std::fs;
 use std::io::{self, Write};
@@ -19,6 +19,9 @@ use crate::identity;
 pub struct McpConfig {
     pub mcp_enabled: bool,
     pub mcp_token: String,
+    /// Extra evidence roots from the config file. `EVTXWB_EVIDENCE_ROOTS`
+    /// overrides this when set; otherwise these come first, then `$HOME` + cwd.
+    pub evidence_roots: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -27,6 +30,8 @@ struct ConfigFile {
     mcp_enabled: bool,
     #[serde(default)]
     mcp_token: String,
+    #[serde(default)]
+    evidence_roots: Vec<String>,
 }
 
 pub fn config_dir() -> PathBuf {
@@ -55,6 +60,12 @@ pub fn load() -> McpConfig {
             Ok(file) => McpConfig {
                 mcp_enabled: file.mcp_enabled,
                 mcp_token: file.mcp_token.trim().to_string(),
+                evidence_roots: file
+                    .evidence_roots
+                    .into_iter()
+                    .map(|root| root.trim().to_string())
+                    .filter(|root| !root.is_empty())
+                    .collect(),
             },
             Err(e) => {
                 eprintln!("evtx_workbench: ignoring invalid {}: {e}", path.display());
@@ -80,6 +91,7 @@ pub fn save(cfg: &McpConfig) -> io::Result<()> {
     let body = serde_json::to_vec_pretty(&ConfigFile {
         mcp_enabled: cfg.mcp_enabled,
         mcp_token: cfg.mcp_token.clone(),
+        evidence_roots: cfg.evidence_roots.clone(),
     })?;
 
     let mut options = fs::OpenOptions::new();

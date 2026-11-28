@@ -4,9 +4,12 @@
 //! parses, indexes, filters or describes events lives here so it can be tested
 //! from `tests/` without booting a server.
 
+pub mod annotation;
+pub mod case;
 pub mod catalog;
 pub mod config;
 pub mod csvout;
+pub mod evidence;
 pub mod findings;
 pub mod identity;
 pub mod investigate;
