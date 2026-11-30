@@ -2317,3 +2317,11 @@ body.light #titlebar .upload-btn {
 body.light tbody tr:hover {
   background: rgba(0, 0, 0, 0.03);
 }
+
+/* Welcome: keep the primary action on one line and give the panels room */
+.welcome-box {
+  width: min(1120px, 94vw);
+}
+.welcome-panel .upload-file-btn {
+  white-space: nowrap;
+}

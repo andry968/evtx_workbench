@@ -143,6 +143,10 @@ async function loadCases() {
     return;
   }
   const cases = body.cases || [];
+  if (body.allowed_roots && body.allowed_roots.length) {
+    document.getElementById("welcome-roots").textContent =
+      body.allowed_roots.join(", ");
+  }
 
   // Resume is opt-in: no automatic parse just because the browser opened.
   const resume = localStorage.getItem(LAST_CASE_KEY);
@@ -2646,13 +2650,23 @@ function applySavedSearch(filter) {
   applyQuery();
 }
 
+function savedSearchStatus(text) {
+  const el = document.getElementById("saved-search-status");
+  if (el) el.textContent = text || "";
+}
+
 async function saveSearch() {
   if (!state.caseId) return;
   const nameEl = document.getElementById("saved-search-name");
   const name = (nameEl.value || "").trim();
   const filter = document.getElementById("search-input").value.trim();
   if (!name) {
+    savedSearchStatus("Name the search first.");
     nameEl.focus();
+    return;
+  }
+  if (!filter) {
+    savedSearchStatus("Type a query, then save it.");
     return;
   }
   const res = await api(`/api/cases/${state.caseId}/saved-searches`, {
@@ -2660,11 +2674,12 @@ async function saveSearch() {
     body: JSON.stringify({ name, filter }),
   });
   if (!res.ok) {
-    alert(res.body.error || "Could not save the search.");
+    savedSearchStatus(res.body.error || "Could not save the search.");
     return;
   }
   state.savedSearches = res.body.saved_searches || [];
   nameEl.value = "";
+  savedSearchStatus("Saved.");
   renderSavedSearches();
 }
 
@@ -2675,7 +2690,7 @@ async function deleteSavedSearch(name) {
     { method: "DELETE" },
   );
   if (!res.ok) {
-    alert(res.body.error || "Could not delete the saved search.");
+    savedSearchStatus(res.body.error || "Could not delete the saved search.");
     return;
   }
   state.savedSearches = res.body.saved_searches || [];

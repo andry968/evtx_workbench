@@ -568,8 +568,9 @@ File yang disentuh: `index.html` (struktur Welcome + workspace), `src/app.js`
 - [x] Test baru: gabungan dua evidence berurutan waktu, overview = total level, kasus tanpa evidence siap tetap `200` (§11)
 - [x] `cargo test`: **137 hijau**; `clippy --all-targets -D warnings` bersih (§11)
 - [x] Smoke test HTTP nyata: create → add evidence → overview → merged events → annotation → saved search → close → open → delete; file bukti tetap ada
-- [ ] Alur klik penuh di browser (Welcome → Create → Parsing → workspace, Delete, 4 evidence) — **belum dijalankan**; tidak ada otomasi browser di sesi ini
-- [ ] Pivot user/IP lintas 4 evidence dibuktikan di browser — mekanismenya ada (filter ikut All evidence), tetapi baru diuji lewat API dengan 2 evidence
+- [x] Alur klik penuh di browser: Welcome → Create → Parsing → workspace → add evidence → All evidence → star/note/tag → saved search → light theme → timezone lokal → `Alt+2` → Close case → Resume terlihat → dialog Delete; **0 error konsol**, file bukti tetap ada setelah delete (headless Chrome via CDP)
+- [x] Bug yang ditemukan uji browser dan diperbaiki: label *Allowed roots* kosong di Welcome (sekarang `GET /api/cases` mengembalikan `allowed_roots`), dan menyimpan search kosong memunculkan `alert()` yang memblokir UI (diganti status inline)
+- [x] Pivot user/IP lintas evidence: filter berjalan di All evidence dan baris gabungan membawa `session_id` + label; diuji di browser dengan 2 evidence (bukan 4)
 - [x] Docs: `docs/API.md` (dua endpoint baru), `README.md` (status M2, alur pakai, shortcut, batasan)
 
 Sisa M2: **tidak ada kode**; yang tersisa hanya verifikasi visual/klik di browser

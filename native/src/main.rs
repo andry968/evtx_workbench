@@ -365,7 +365,14 @@ async fn create_case(
 
 async fn list_cases(State(state): State<AppState>) -> Response {
     match state.cases.list() {
-        Ok(rows) => Json(json!({ "cases": rows, "total": rows.len() })).into_response(),
+        Ok(rows) => Json(json!({
+            "cases": rows,
+            "total": rows.len(),
+            // Shown on the Welcome screen before a case exists, so the first
+            // path a user pastes can be checked against the real roots.
+            "allowed_roots": state.allowlist.describe(),
+        }))
+        .into_response(),
         Err(e) => case_err(e),
     }
 }
