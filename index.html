@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="dark light" />
     <title>DR EVTX WORKBENCH</title>
     <link
       rel="icon"
@@ -12,50 +12,100 @@
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <!-- Path-only entry: no upload, the case references a file already on disk -->
+    <!-- ================= WELCOME ================= -->
+    <!-- Path-only entry: a case references files already on disk, nothing is
+         uploaded or copied. This is the first screen the browser shows. -->
     <div id="upload-overlay">
-      <div class="upload-box">
-        <div class="upload-icon">
-          <svg
-            width="44"
-            height="44"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-          >
-            <path
-              d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
-            />
-            <polyline points="14,2 14,8 20,8" />
-            <line x1="12" y1="18" x2="12" y2="12" />
-            <polyline points="9,15 12,12 15,15" />
-          </svg>
+      <div class="welcome-box">
+        <div class="welcome-head">
+          <div class="upload-icon">
+            <svg
+              width="46"
+              height="46"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            >
+              <rect x="3" y="3" width="7" height="7" />
+              <rect x="14" y="3" width="7" height="7" />
+              <rect x="14" y="14" width="7" height="7" />
+              <rect x="3" y="14" width="7" height="7" />
+            </svg>
+          </div>
+          <div class="upload-title">DR EVTX WORKBENCH</div>
+          <div class="upload-sub">
+            Case-based Windows Event Log analysis.<br />
+            Evidence stays at its path — nothing is uploaded or copied.
+          </div>
         </div>
-        <div class="upload-title">DR EVTX WORKBENCH</div>
-        <div class="upload-sub">
-          New case from an .evtx file already on this machine.<br />
-          Nothing is uploaded or copied.
+
+        <div class="welcome-grid">
+          <section class="welcome-panel">
+            <h2 class="welcome-panel-title">New case</h2>
+            <form id="new-case-form" class="new-case-form">
+              <input
+                type="text"
+                id="case-title-input"
+                placeholder="Case name (e.g. INC-2026-0142)"
+                autocomplete="off"
+              />
+              <input
+                type="text"
+                id="case-path-input"
+                placeholder="/absolute/path/to/Security.evtx"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button class="upload-file-btn" type="submit" id="case-create-btn">
+                Create case
+              </button>
+            </form>
+            <div class="upload-sub" id="case-error" style="color: var(--warn)"></div>
+            <div class="welcome-hint">
+              Allowed roots: <span id="welcome-roots">…</span>
+            </div>
+          </section>
+
+          <section class="welcome-panel">
+            <div class="welcome-panel-head">
+              <h2 class="welcome-panel-title">Open case</h2>
+              <button type="button" class="mcp-mini" onclick="loadCases()">
+                Refresh
+              </button>
+            </div>
+            <button
+              type="button"
+              id="resume-case"
+              class="resume-case"
+              style="display: none"
+            ></button>
+            <div id="case-list" class="case-list">
+              <div class="case-empty">Loading cases…</div>
+            </div>
+          </section>
         </div>
-        <form id="new-case-form" class="new-case-form">
-          <input
-            type="text"
-            id="case-title-input"
-            placeholder="Case name (e.g. INC-2026-0142)"
-            autocomplete="off"
-          />
-          <input
-            type="text"
-            id="case-path-input"
-            placeholder="/absolute/path/to/Security.evtx"
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <button class="upload-file-btn" type="submit" id="case-create-btn">
-            Open Case
+
+        <div class="welcome-foot">
+          Path-only · SHA-256 verified on open · Delete case never deletes the
+          evidence file
+        </div>
+      </div>
+    </div>
+
+    <!-- Confirmation dialog (delete case / remove evidence reference) -->
+    <div id="confirm-overlay" role="dialog" aria-modal="true">
+      <div class="confirm-box">
+        <div class="confirm-title" id="confirm-title"></div>
+        <div class="confirm-text" id="confirm-text"></div>
+        <div class="confirm-actions">
+          <button type="button" class="mcp-mini" id="confirm-cancel">
+            Cancel
           </button>
-        </form>
-        <div class="upload-sub" id="case-error" style="color: var(--warn)"></div>
+          <button type="button" class="mcp-mini danger" id="confirm-ok">
+            Delete
+          </button>
+        </div>
       </div>
     </div>
 
@@ -72,58 +122,543 @@
       </div>
     </div>
 
-    <!-- Title bar -->
-    <div id="titlebar">
-      <div class="logo">
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-        >
-          <rect x="3" y="3" width="7" height="7" />
-          <rect x="14" y="3" width="7" height="7" />
-          <rect x="14" y="14" width="7" height="7" />
-          <rect x="3" y="14" width="7" height="7" />
-        </svg>
-        DR EVTX WORKBENCH
+    <!-- ================= WORKSPACE ================= -->
+    <div id="workspace">
+      <!-- Title bar -->
+      <div id="titlebar">
+        <div class="logo">
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <rect x="3" y="3" width="7" height="7" />
+            <rect x="14" y="3" width="7" height="7" />
+            <rect x="14" y="14" width="7" height="7" />
+            <rect x="3" y="14" width="7" height="7" />
+          </svg>
+          DR EVTX WORKBENCH
+        </div>
+        <div class="file-info" id="title-file-info">No case open</div>
+        <div class="title-actions">
+          <button
+            type="button"
+            class="export-btn"
+            id="tz-btn"
+            onclick="toggleTimezone()"
+            title="Toggle the timestamp timezone (Alt+Z)"
+          >
+            UTC
+          </button>
+          <button
+            type="button"
+            class="export-btn"
+            id="theme-btn"
+            onclick="toggleTheme()"
+            title="Toggle light / dark theme (Alt+T)"
+          >
+            Light
+          </button>
+          <button
+            type="button"
+            class="upload-btn"
+            onclick="closeCase()"
+            title="Close the case and return to Welcome (Alt+W). The case is kept."
+          >
+            Close case
+          </button>
+        </div>
       </div>
-      <div class="file-info" id="title-file-info">No case open</div>
-      <button class="upload-btn" onclick="openNewFile()">New Case</button>
-    </div>
 
-    <!-- Summary strip -->
-    <div id="summary-bar">
-      <div class="stat">
-        <span class="stat-val" id="sv-total">—</span>
-        <span class="stat-label">Total</span>
+      <!-- Evidence tabs -->
+      <div id="evidence-bar">
+        <div id="evidence-tabs" role="tablist" aria-label="Evidence"></div>
+        <button
+          type="button"
+          class="export-btn"
+          id="add-evidence-btn"
+          onclick="toggleAddEvidence()"
+          title="Add another .evtx file to this case by path"
+        >
+          + Evidence
+        </button>
+        <label class="all-evidence" title="Search, sort and build one timeline across every evidence file (Alt+A)">
+          <input
+            type="checkbox"
+            id="all-evidence"
+            onchange="setViewAll(this.checked)"
+          />
+          All evidence
+        </label>
+        <div id="add-evidence-form" style="display: none">
+          <input
+            type="text"
+            id="add-evidence-path"
+            placeholder="/absolute/path/to/Other.evtx"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <input
+            type="text"
+            id="add-evidence-label"
+            placeholder="Label (DC01)"
+            autocomplete="off"
+          />
+          <button type="button" class="mcp-mini" onclick="addEvidence()">
+            Add
+          </button>
+          <button type="button" class="mcp-mini" onclick="toggleAddEvidence(false)">
+            Cancel
+          </button>
+        </div>
+        <div class="add-evidence-error" id="add-evidence-error"></div>
       </div>
-      <div class="stat crit">
-        <span class="stat-val" id="sv-crit">0</span>
-        <span class="stat-label">Critical</span>
+
+      <!-- Summary strip -->
+      <div id="summary-bar">
+        <div class="stat">
+          <span class="stat-val" id="sv-total">—</span>
+          <span class="stat-label">Total</span>
+        </div>
+        <div class="stat crit">
+          <span class="stat-val" id="sv-crit">0</span>
+          <span class="stat-label">Critical</span>
+        </div>
+        <div class="stat err">
+          <span class="stat-val" id="sv-err">0</span>
+          <span class="stat-label">Error</span>
+        </div>
+        <div class="stat warn">
+          <span class="stat-val" id="sv-warn">0</span>
+          <span class="stat-label">Warning</span>
+        </div>
+        <div class="stat info">
+          <span class="stat-val" id="sv-info">0</span>
+          <span class="stat-label">Information</span>
+        </div>
+        <div
+          class="stat warn"
+          id="sv-errors-stat"
+          style="display: none"
+          title="Records that could not be parsed and were skipped"
+        >
+          <span class="stat-val" id="sv-errors">0</span>
+          <span class="stat-label">Parse errors</span>
+        </div>
       </div>
-      <div class="stat err">
-        <span class="stat-val" id="sv-err">0</span>
-        <span class="stat-label">Error</span>
-      </div>
-      <div class="stat warn">
-        <span class="stat-val" id="sv-warn">0</span>
-        <span class="stat-label">Warning</span>
-      </div>
-      <div class="stat info">
-        <span class="stat-val" id="sv-info">0</span>
-        <span class="stat-label">Information</span>
-      </div>
-      <div
-        class="stat warn"
-        id="sv-errors-stat"
-        style="display: none"
-        title="Records that could not be parsed and were skipped"
-      >
-        <span class="stat-val" id="sv-errors">0</span>
-        <span class="stat-label">Parse errors</span>
+
+      <!-- Main -->
+      <div id="main">
+        <!-- Sidebar -->
+        <div id="sidebar">
+          <div class="sidebar-section">
+            <div class="sidebar-title">Level</div>
+            <div class="filter-group">
+              <label
+                ><input
+                  type="checkbox"
+                  class="lvl-check"
+                  value="Critical"
+                  checked
+                /><span class="filter-dot dot-crit"></span>Critical</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  class="lvl-check"
+                  value="Error"
+                  checked
+                /><span class="filter-dot dot-err"></span>Error</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  class="lvl-check"
+                  value="Warning"
+                  checked
+                /><span class="filter-dot dot-warn"></span>Warning</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  class="lvl-check"
+                  value="Information"
+                  checked
+                /><span class="filter-dot dot-info"></span>Information</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  class="lvl-check"
+                  value="Verbose"
+                  checked
+                /><span class="filter-dot dot-verb"></span>Verbose</label
+              >
+            </div>
+          </div>
+          <div class="sidebar-section">
+            <div class="sidebar-title">Event ID</div>
+            <input
+              class="filter-input"
+              type="number"
+              id="eid-filter"
+              placeholder="e.g. 4624"
+            />
+          </div>
+          <div class="sidebar-section">
+            <div class="sidebar-title">Source</div>
+            <input
+              class="filter-input"
+              type="text"
+              id="src-filter"
+              placeholder="Filter source..."
+            />
+          </div>
+          <div class="sidebar-section">
+            <label class="notable-toggle">
+              <input type="checkbox" id="notable-filter" />
+              Notable events only
+            </label>
+          </div>
+          <div class="sidebar-section">
+            <button class="apply-btn" onclick="applyFilters()">
+              Apply Filters
+            </button>
+          </div>
+          <div
+            class="sidebar-section"
+            id="top-sources-section"
+            style="display: none"
+          >
+            <div class="sidebar-title">Top Sources</div>
+            <ul class="source-list" id="top-sources-list"></ul>
+          </div>
+          <div
+            class="sidebar-section"
+            id="top-events-section"
+            style="display: none"
+          >
+            <div class="sidebar-title">Top Event IDs</div>
+            <ul class="source-list" id="top-events-list"></ul>
+          </div>
+        </div>
+
+        <!-- Center -->
+        <div id="center">
+          <!-- Toolbar -->
+          <div id="toolbar">
+            <div id="search-wrap">
+              <input
+                type="text"
+                id="search-input"
+                placeholder="Search — e.g. level:error user:jsmith -service /4625/"
+                title="Filters: level, event_id, source, computer, channel, user, ip, notable. Free text supports -negation and /regex/. Combine freely."
+                oninput="onSearchInput()"
+                onkeydown="onSearchKeydown(event)"
+                onblur="hideSuggestionsSoon()"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <div
+                id="query-suggest"
+                class="query-suggest"
+                style="display: none"
+              ></div>
+            </div>
+            <span class="toolbar-info" id="tb-count">— events</span>
+            <div id="mcp-ctl">
+              <button
+                class="export-btn"
+                id="mcp-btn"
+                onclick="toggleMcp()"
+                title="Run a read-only MCP server so an agent can read the loaded logs"
+                aria-pressed="false"
+              >
+                <span class="mcp-dot"></span><span id="mcp-state">MCP off</span>
+              </button>
+              <button
+                class="export-btn"
+                id="mcp-more"
+                onclick="openMcpPanel()"
+                title="MCP server settings and agent config"
+                aria-label="MCP server settings"
+              >
+                ⋯
+              </button>
+            </div>
+            <div id="tl-menu-wrap">
+              <button
+                class="export-btn"
+                id="tl-btn"
+                onclick="toggleVolumeMenu(event)"
+                aria-haspopup="true"
+                aria-expanded="false"
+                title="Show or hide the event volume graph"
+              >
+                Volume Graph ▾
+              </button>
+              <div class="col-menu" id="tl-menu" style="display: none">
+                <label
+                  ><input type="checkbox" id="tl-toggle" checked /> Show volume
+                  graph</label
+                >
+              </div>
+            </div>
+            <div id="col-menu-wrap">
+              <button
+                class="export-btn"
+                id="col-btn"
+                onclick="toggleColumnMenu(event)"
+                aria-haspopup="true"
+                aria-expanded="false"
+              >
+                Columns ▾
+              </button>
+              <div class="col-menu" id="col-menu" style="display: none">
+                <label
+                  ><input type="checkbox" data-col-toggle="computer" checked />
+                  Computer</label
+                >
+                <label
+                  ><input type="checkbox" data-col-toggle="channel" checked />
+                  Channel</label
+                >
+              </div>
+            </div>
+            <button
+              type="button"
+              id="sessions-btn"
+              class="export-btn"
+              onclick="openLogonSessions()"
+              title="Pair 4624 logons with 4634 logoffs"
+            >
+              Logon Sessions
+            </button>
+            <button class="export-btn" onclick="exportCSV()">Export CSV</button>
+          </div>
+
+          <!-- Compact range indicator (volume graph hidden) -->
+          <div id="range-bar">
+            <span class="range-tag">Time range</span>
+            <span class="range-label" id="range-bar-label"></span>
+            <button type="button" class="range-reset" onclick="clearTimeRange()">
+              Reset range
+            </button>
+          </div>
+
+          <!-- Active query filters -->
+          <div id="query-chips" style="display: none"></div>
+
+          <!-- Timeline -->
+          <div id="timeline-panel" style="display: none">
+            <div id="timeline-head">
+              <span class="tl-title">Event volume</span>
+              <span class="tl-range" id="tl-range"></span>
+              <button
+                class="tl-reset"
+                id="tl-reset"
+                onclick="clearTimeRange()"
+                style="display: none"
+              >
+                Reset range
+              </button>
+            </div>
+            <div id="timeline">
+              <div id="tl-bars"></div>
+              <div id="tl-selection"></div>
+              <div id="tl-cursor"></div>
+              <div id="tl-tip" role="tooltip"></div>
+            </div>
+          </div>
+
+          <!-- Table -->
+          <div id="event-table-wrap">
+            <div id="empty-state">No events to display. Open an .evtx file.</div>
+            <table id="event-table" style="display: none">
+              <colgroup>
+                <col class="c-level" />
+                <col class="c-evidence" />
+                <col class="c-eid" />
+                <col class="c-time" />
+                <col class="c-source" />
+                <col class="c-computer" />
+                <col class="c-channel" />
+                <col class="c-message" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th
+                    class="sortable"
+                    data-col="level"
+                    onclick="sortBy('level')"
+                    title="Sort by level"
+                  >
+                    Level <span class="sort-arrow">↕</span>
+                  </th>
+                  <th class="c-evidence" id="th-evidence">Evidence</th>
+                  <th>Event ID</th>
+                  <th
+                    class="sortable"
+                    data-col="time"
+                    onclick="sortBy('time')"
+                    title="Sort by date and time"
+                  >
+                    Date and Time (<span id="time-zone-label">UTC</span>)
+                    <span class="sort-arrow">↕</span>
+                  </th>
+                  <th>Source</th>
+                  <th data-col-cell="computer">Computer</th>
+                  <th data-col-cell="channel">Channel</th>
+                  <th>Message</th>
+                </tr>
+              </thead>
+              <tbody id="event-tbody"></tbody>
+            </table>
+          </div>
+
+          <!-- Pagination -->
+          <div id="pagination">
+            <button class="pg-btn" id="pg-first" onclick="goPage(1)">«</button>
+            <button class="pg-btn" id="pg-prev" onclick="goPage(state.page - 1)">
+              ‹ Prev
+            </button>
+            <span class="pg-info" id="pg-info">Page 1 / 1</span>
+            <input
+              id="pg-jump"
+              class="pg-jump"
+              type="number"
+              min="1"
+              step="1"
+              placeholder="Go to…"
+              aria-label="Jump to page"
+              title="Type a page number and press Enter"
+              onkeydown="
+                if (event.key === 'Enter') {
+                  goPage(parseInt(this.value, 10));
+                  this.value = '';
+                }
+              "
+            />
+            <button class="pg-btn" id="pg-next" onclick="goPage(state.page + 1)">
+              Next ›
+            </button>
+            <button
+              class="pg-btn"
+              id="pg-last"
+              onclick="goPage(state.totalPages)"
+            >
+              »
+            </button>
+          </div>
+
+          <!-- Resizable splitter -->
+          <div
+            id="detail-splitter"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize detail panel"
+            tabindex="0"
+          ></div>
+
+          <!-- Detail panel -->
+          <div id="detail-panel">
+            <div id="detail-tabs">
+              <div class="dtab active" onclick="switchTab(event, 'general')">
+                General
+              </div>
+              <div class="dtab" onclick="switchTab(event, 'details')">
+                Details (XML)
+              </div>
+            </div>
+            <!-- Notebook strip: star / note / tags for the selected record -->
+            <div id="note-strip" style="display: none">
+              <button
+                type="button"
+                id="star-btn"
+                class="star-btn"
+                onclick="toggleStar()"
+                title="Star this record (Alt+S)"
+                aria-pressed="false"
+              >
+                ☆
+              </button>
+              <input
+                type="text"
+                id="note-input"
+                placeholder="Note for this record"
+                autocomplete="off"
+              />
+              <input
+                type="text"
+                id="tag-input"
+                placeholder="tags, comma separated"
+                autocomplete="off"
+              />
+              <button type="button" class="mcp-mini" onclick="saveAnnotation()">
+                Save
+              </button>
+              <span id="note-status" class="note-status"></span>
+            </div>
+            <div id="detail-content">
+              <div
+                style="color: var(--text-dim); font-size: 12px; margin-top: 8px"
+              >
+                Select an event to view details.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Case rail: evidence list + notebook -->
+        <aside id="case-rail" aria-label="Case evidence and notebook">
+          <div class="rail-section">
+            <div class="rail-title">
+              Evidence <span class="rail-case-id" id="rail-case-id"></span>
+            </div>
+            <ul class="rail-evidence" id="rail-evidence"></ul>
+            <button
+              type="button"
+              class="rail-btn"
+              onclick="closeCase()"
+              title="Return to Welcome. The case and its evidence stay on disk."
+            >
+              Close case
+            </button>
+          </div>
+          <div class="rail-section">
+            <div class="rail-title">Notebook</div>
+            <div class="rail-note" id="rail-starred">No starred records yet.</div>
+            <div class="rail-sub">Saved searches</div>
+            <ul class="saved-search-list" id="saved-search-list">
+              <li class="rail-note">None yet.</li>
+            </ul>
+            <div class="save-search">
+              <input
+                type="text"
+                id="saved-search-name"
+                placeholder="Name this search"
+                autocomplete="off"
+              />
+              <button type="button" class="rail-btn" onclick="saveSearch()">
+                Save current search
+              </button>
+            </div>
+          </div>
+          <div class="rail-section">
+            <div class="rail-title">Shortcuts</div>
+            <ul class="rail-keys">
+              <li><kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> evidence</li>
+              <li><kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> evidence</li>
+              <li><kbd>Alt</kbd>+<kbd>A</kbd> all evidence</li>
+              <li><kbd>Alt</kbd>+<kbd>Z</kbd> timezone</li>
+              <li><kbd>Alt</kbd>+<kbd>T</kbd> theme</li>
+              <li><kbd>Alt</kbd>+<kbd>W</kbd> close case</li>
+            </ul>
+          </div>
+        </aside>
       </div>
     </div>
 
@@ -245,337 +780,6 @@
             Reveal shows the existing token without changing it, even after a
             browser reload. Rotate issues a new token and disconnects every
             connected agent — only use it when the token is compromised.
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Main -->
-    <div id="main">
-      <!-- Sidebar -->
-      <div id="sidebar">
-        <div class="sidebar-section">
-          <div class="sidebar-title">Level</div>
-          <div class="filter-group">
-            <label
-              ><input
-                type="checkbox"
-                class="lvl-check"
-                value="Critical"
-                checked
-              /><span class="filter-dot dot-crit"></span>Critical</label
-            >
-            <label
-              ><input
-                type="checkbox"
-                class="lvl-check"
-                value="Error"
-                checked
-              /><span class="filter-dot dot-err"></span>Error</label
-            >
-            <label
-              ><input
-                type="checkbox"
-                class="lvl-check"
-                value="Warning"
-                checked
-              /><span class="filter-dot dot-warn"></span>Warning</label
-            >
-            <label
-              ><input
-                type="checkbox"
-                class="lvl-check"
-                value="Information"
-                checked
-              /><span class="filter-dot dot-info"></span>Information</label
-            >
-            <label
-              ><input
-                type="checkbox"
-                class="lvl-check"
-                value="Verbose"
-                checked
-              /><span class="filter-dot dot-verb"></span>Verbose</label
-            >
-          </div>
-        </div>
-        <div class="sidebar-section">
-          <div class="sidebar-title">Event ID</div>
-          <input
-            class="filter-input"
-            type="number"
-            id="eid-filter"
-            placeholder="e.g. 4624"
-          />
-        </div>
-        <div class="sidebar-section">
-          <div class="sidebar-title">Source</div>
-          <input
-            class="filter-input"
-            type="text"
-            id="src-filter"
-            placeholder="Filter source..."
-          />
-        </div>
-        <div class="sidebar-section">
-          <label class="notable-toggle">
-            <input type="checkbox" id="notable-filter" />
-            Notable events only
-          </label>
-        </div>
-        <div class="sidebar-section">
-          <button class="apply-btn" onclick="applyFilters()">
-            Apply Filters
-          </button>
-        </div>
-        <div
-          class="sidebar-section"
-          id="top-sources-section"
-          style="display: none"
-        >
-          <div class="sidebar-title">Top Sources</div>
-          <ul class="source-list" id="top-sources-list"></ul>
-        </div>
-        <div
-          class="sidebar-section"
-          id="top-events-section"
-          style="display: none"
-        >
-          <div class="sidebar-title">Top Event IDs</div>
-          <ul class="source-list" id="top-events-list"></ul>
-        </div>
-      </div>
-
-      <!-- Center -->
-      <div id="center">
-        <!-- Toolbar -->
-        <div id="toolbar">
-          <div id="search-wrap">
-            <input
-              type="text"
-              id="search-input"
-              placeholder="Search — e.g. level:error user:jsmith -service /4625/"
-              title="Filters: level, event_id, source, computer, channel, user, ip, notable. Free text supports -negation and /regex/. Combine freely."
-              oninput="onSearchInput()"
-              onkeydown="onSearchKeydown(event)"
-              onblur="hideSuggestionsSoon()"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <div
-              id="query-suggest"
-              class="query-suggest"
-              style="display: none"
-            ></div>
-          </div>
-          <span class="toolbar-info" id="tb-count">— events</span>
-          <div id="mcp-ctl">
-            <button
-              class="export-btn"
-              id="mcp-btn"
-              onclick="toggleMcp()"
-              title="Run a read-only MCP server so an agent can read the loaded logs"
-              aria-pressed="false"
-            >
-              <span class="mcp-dot"></span><span id="mcp-state">MCP off</span>
-            </button>
-            <button
-              class="export-btn"
-              id="mcp-more"
-              onclick="openMcpPanel()"
-              title="MCP server settings and agent config"
-              aria-label="MCP server settings"
-            >
-              ⋯
-            </button>
-          </div>
-          <div id="tl-menu-wrap">
-            <button
-              class="export-btn"
-              id="tl-btn"
-              onclick="toggleVolumeMenu(event)"
-              aria-haspopup="true"
-              aria-expanded="false"
-              title="Show or hide the event volume graph"
-            >
-              Volume Graph ▾
-            </button>
-            <div class="col-menu" id="tl-menu" style="display: none">
-              <label
-                ><input type="checkbox" id="tl-toggle" checked /> Show volume
-                graph</label
-              >
-            </div>
-          </div>
-          <div id="col-menu-wrap">
-            <button
-              class="export-btn"
-              id="col-btn"
-              onclick="toggleColumnMenu(event)"
-              aria-haspopup="true"
-              aria-expanded="false"
-            >
-              Columns ▾
-            </button>
-            <div class="col-menu" id="col-menu" style="display: none">
-              <label
-                ><input type="checkbox" data-col-toggle="computer" checked />
-                Computer</label
-              >
-              <label
-                ><input type="checkbox" data-col-toggle="channel" checked />
-                Channel</label
-              >
-            </div>
-          </div>
-          <button
-            type="button"
-            id="sessions-btn"
-            class="export-btn"
-            onclick="openLogonSessions()"
-            title="Pair 4624 logons with 4634 logoffs"
-          >
-            Logon Sessions
-          </button>
-          <button class="export-btn" onclick="exportCSV()">Export CSV</button>
-        </div>
-
-        <!-- Compact range indicator (volume graph hidden) -->
-        <div id="range-bar">
-          <span class="range-tag">Time range</span>
-          <span class="range-label" id="range-bar-label"></span>
-          <button type="button" class="range-reset" onclick="clearTimeRange()">
-            Reset range
-          </button>
-        </div>
-
-        <!-- Active query filters -->
-        <div id="query-chips" style="display: none"></div>
-
-        <!-- Timeline -->
-        <div id="timeline-panel" style="display: none">
-          <div id="timeline-head">
-            <span class="tl-title">Event volume</span>
-            <span class="tl-range" id="tl-range"></span>
-            <button
-              class="tl-reset"
-              id="tl-reset"
-              onclick="clearTimeRange()"
-              style="display: none"
-            >
-              Reset range
-            </button>
-          </div>
-          <div id="timeline">
-            <div id="tl-bars"></div>
-            <div id="tl-selection"></div>
-            <div id="tl-cursor"></div>
-            <div id="tl-tip" role="tooltip"></div>
-          </div>
-        </div>
-
-        <!-- Table -->
-        <div id="event-table-wrap">
-          <div id="empty-state">No events to display. Open an .evtx file.</div>
-          <table id="event-table" style="display: none">
-            <colgroup>
-              <col class="c-level" />
-              <col class="c-eid" />
-              <col class="c-time" />
-              <col class="c-source" />
-              <col class="c-computer" />
-              <col class="c-channel" />
-              <col class="c-message" />
-            </colgroup>
-            <thead>
-              <tr>
-                <th
-                  class="sortable"
-                  data-col="level"
-                  onclick="sortBy('level')"
-                  title="Sort by level"
-                >
-                  Level <span class="sort-arrow">↕</span>
-                </th>
-                <th>Event ID</th>
-                <th
-                  class="sortable"
-                  data-col="time"
-                  onclick="sortBy('time')"
-                  title="Sort by date and time"
-                >
-                  Date and Time (UTC) <span class="sort-arrow">↕</span>
-                </th>
-                <th>Source</th>
-                <th data-col-cell="computer">Computer</th>
-                <th data-col-cell="channel">Channel</th>
-                <th>Message</th>
-              </tr>
-            </thead>
-            <tbody id="event-tbody"></tbody>
-          </table>
-        </div>
-
-        <!-- Pagination -->
-        <div id="pagination">
-          <button class="pg-btn" id="pg-first" onclick="goPage(1)">«</button>
-          <button class="pg-btn" id="pg-prev" onclick="goPage(state.page - 1)">
-            ‹ Prev
-          </button>
-          <span class="pg-info" id="pg-info">Page 1 / 1</span>
-          <input
-            id="pg-jump"
-            class="pg-jump"
-            type="number"
-            min="1"
-            step="1"
-            placeholder="Go to…"
-            aria-label="Jump to page"
-            title="Type a page number and press Enter"
-            onkeydown="
-              if (event.key === 'Enter') {
-                goPage(parseInt(this.value, 10));
-                this.value = '';
-              }
-            "
-          />
-          <button class="pg-btn" id="pg-next" onclick="goPage(state.page + 1)">
-            Next ›
-          </button>
-          <button
-            class="pg-btn"
-            id="pg-last"
-            onclick="goPage(state.totalPages)"
-          >
-            »
-          </button>
-        </div>
-
-        <!-- Resizable splitter -->
-        <div
-          id="detail-splitter"
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="Resize detail panel"
-          tabindex="0"
-        ></div>
-
-        <!-- Detail panel -->
-        <div id="detail-panel">
-          <div id="detail-tabs">
-            <div class="dtab active" onclick="switchTab(event, 'general')">
-              General
-            </div>
-            <div class="dtab" onclick="switchTab(event, 'details')">
-              Details (XML)
-            </div>
-          </div>
-          <div id="detail-content">
-            <div
-              style="color: var(--text-dim); font-size: 12px; margin-top: 8px"
-            >
-              Select an event to view details.
-            </div>
           </div>
         </div>
       </div>

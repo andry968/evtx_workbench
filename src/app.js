@@ -1,6 +1,15 @@
 const state = {
   caseId: null,
   caseTitle: null,
+  caseTimezone: "UTC",
+  evidence: [],
+  live: {},
+  loaded: {},
+  annotations: {},
+  savedSearches: [],
+  viewAll: false,
+  selectedSessionId: null,
+  selectedLabel: "",
   sessionId: null,
   page: 1,
   totalPages: 1,
@@ -26,7 +35,13 @@ const state = {
 
 let searchTimeout = null;
 
-// CASE ENTRY (path only: the case references a file already on disk)
+// ===========================================================================
+// CASE MANAGEMENT (path only: a case references files already on disk)
+// ===========================================================================
+
+const LAST_CASE_KEY = "evtxwbLastCase";
+const THEME_KEY = "evtxwbTheme";
+
 const caseForm = document.getElementById("new-case-form");
 
 caseForm.addEventListener("submit", (event) => {
@@ -34,14 +49,634 @@ caseForm.addEventListener("submit", (event) => {
   createCase();
 });
 
+async function api(path, options = {}) {
+  const opts = { ...options };
+  opts.headers = {
+    "Content-Type": "application/json",
+    ...(options.headers || {}),
+  };
+  try {
+    const response = await fetch(path, opts);
+    let body = {};
+    try {
+      body = await response.json();
+    } catch (e) {
+      /* an empty or non-JSON body is still a valid failure */
+    }
+    return { ok: response.ok, status: response.status, body: body || {} };
+  } catch (e) {
+    return { ok: false, status: 0, body: { error: e.message } };
+  }
+}
+
 function showCaseError(message) {
   document.getElementById("case-error").textContent = message || "";
 }
 
-function openNewFile() {
-  showCaseError("");
+function showProgress(title, msg) {
+  const prog = document.getElementById("progress-overlay");
+  prog.style.display = "flex";
+  document.getElementById("progress-title").textContent = title || "Parsing";
+  document.getElementById("progress-msg").textContent = msg || "Working...";
+  setProgress(0, true);
+}
+
+function hideProgress() {
+  document.getElementById("progress-overlay").style.display = "none";
+}
+
+function shortId(id) {
+  return String(id || "").slice(0, 8);
+}
+
+function liveMap(list) {
+  const map = {};
+  (list || []).forEach((entry) => {
+    map[entry.id] = entry;
+  });
+  return map;
+}
+
+function indexAnnotations(list) {
+  const map = {};
+  (list || []).forEach((a) => {
+    map[a.session_id + ":" + a.record_id] = a;
+  });
+  return map;
+}
+
+function annotationFor(ev) {
+  if (!ev) return null;
+  const sid = ev.session_id || state.selectedSessionId || state.sessionId;
+  return state.annotations[sid + ":" + String(ev.record_id)] || null;
+}
+
+function labelOf(sid) {
+  const hit = state.evidence.find((e) => e.id === sid);
+  return hit ? hit.label : "";
+}
+
+function fmtWhen(epoch) {
+  if (!epoch) return "—";
+  return new Date(epoch * 1000).toLocaleString();
+}
+
+// ---- Welcome ------------------------------------------------------------
+
+function showWelcome() {
+  document.getElementById("workspace").style.display = "none";
   document.getElementById("upload-overlay").style.display = "flex";
-  document.getElementById("case-title-input").focus();
+  document.getElementById("progress-overlay").style.display = "none";
+  loadCases();
+}
+
+async function loadCases() {
+  const list = document.getElementById("case-list");
+  list.innerHTML = '<div class="case-empty">Loading cases…</div>';
+  let body = {};
+  try {
+    const r = await fetch("/api/cases", { cache: "no-store" });
+    body = await r.json();
+  } catch (e) {
+    list.innerHTML =
+      '<div class="case-empty">Cannot reach the server. Is it running on port 5001?</div>';
+    return;
+  }
+  const cases = body.cases || [];
+
+  // Resume is opt-in: no automatic parse just because the browser opened.
+  const resume = localStorage.getItem(LAST_CASE_KEY);
+  const resumeBtn = document.getElementById("resume-case");
+  const hit = cases.find((c) => c.case_id === resume);
+  if (hit) {
+    resumeBtn.style.display = "";
+    resumeBtn.textContent = `Resume last case — ${hit.title}`;
+    resumeBtn.onclick = () => openCaseById(hit.case_id);
+  } else {
+    resumeBtn.style.display = "none";
+  }
+
+  list.innerHTML = "";
+  if (!cases.length) {
+    list.innerHTML =
+      '<div class="case-empty">No cases yet. Create one from an .evtx path.</div>';
+    return;
+  }
+  cases.forEach((c) => list.appendChild(caseRow(c)));
+}
+
+function caseRow(c) {
+  const row = document.createElement("div");
+  row.className = "case-row";
+
+  const main = document.createElement("div");
+  main.className = "case-row-main";
+  main.onclick = () => openCaseById(c.case_id);
+
+  const title = document.createElement("div");
+  title.className = "case-row-title";
+  title.textContent = c.title;
+
+  const meta = document.createElement("div");
+  meta.className = "case-row-meta";
+  const labels = (c.evidence_labels || []).join(", ") || "no evidence";
+  meta.textContent = `${shortId(c.case_id)} · ${c.evidence_count} evidence · ${labels} · updated ${fmtWhen(c.updated_at)}`;
+
+  main.appendChild(title);
+  main.appendChild(meta);
+  row.appendChild(main);
+
+  const status = document.createElement("span");
+  status.className = "pill pill-" + (c.parse_status || "pending");
+  status.textContent = c.parse_status || "pending";
+  row.appendChild(status);
+
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "case-row-del";
+  del.textContent = "Delete";
+  del.title = "Delete this case. Evidence files are never deleted.";
+  del.onclick = (e) => {
+    e.stopPropagation();
+    deleteCaseById(c.case_id, c.title, c.evidence_count);
+  };
+  row.appendChild(del);
+  return row;
+}
+
+// ---- Workspace ----------------------------------------------------------
+
+function enterWorkspace(body, options = {}) {
+  state.caseId = body.case_id;
+  state.caseTitle = body.title;
+  state.caseTimezone = body.timezone || "UTC";
+  state.evidence = body.evidence || [];
+  state.live = liveMap(body.live);
+  state.loaded = {};
+  state.annotations = indexAnnotations(body.annotations);
+  state.savedSearches = body.saved_searches || [];
+
+  const wanted = (body.ui_state && body.ui_state.active_tab) || "";
+  state.sessionId = state.evidence.some((e) => e.id === wanted)
+    ? wanted
+    : (state.evidence[0] && state.evidence[0].id) || null;
+  state.viewAll = false;
+  document.getElementById("all-evidence").checked = false;
+  document.getElementById("event-table").classList.toggle("view-all", false);
+
+  document.getElementById("workspace").style.display = "flex";
+  document.getElementById("upload-overlay").style.display = "none";
+  document.getElementById("title-file-info").textContent = body.title;
+  if (body.allowed_roots && body.allowed_roots.length) {
+    document.getElementById("welcome-roots").textContent =
+      body.allowed_roots.join(", ");
+  }
+  localStorage.setItem(LAST_CASE_KEY, state.caseId);
+
+  applyTimezoneUi();
+  applyTheme(currentTheme());
+  resetViewForNewFile();
+  renderEvidenceTabs();
+  renderRail();
+  renderSavedSearches();
+  renderStarredCount();
+
+  if (options.progress) {
+    showProgress("Parsing evidence", "Waiting for the parser...");
+  }
+  startPolling();
+}
+
+async function openCaseById(id) {
+  showProgress("Opening case", "Verifying evidence hashes...");
+  const { ok, body } = await api(`/api/cases/${id}/open`, { method: "POST" });
+  if (!ok) {
+    hideProgress();
+    alert(body.error || "Could not open the case.");
+    loadCases();
+    return;
+  }
+  enterWorkspace(body, { progress: true });
+}
+
+async function closeCase() {
+  if (!state.caseId) return;
+  const id = state.caseId;
+  await api(`/api/cases/${id}/close`, { method: "POST" });
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+  state.caseId = null;
+  state.caseTitle = null;
+  state.sessionId = null;
+  state.evidence = [];
+  state.live = {};
+  state.loaded = {};
+  state.selectedEvent = null;
+  state.selectedFull = null;
+  state.viewAll = false;
+  showWelcome();
+}
+
+async function deleteCaseById(id, title, count) {
+  const ok = await askConfirm(
+    "Delete case",
+    `Delete “${title}” with ${count} evidence reference(s)?\n\nThe case manifest and its sessions are removed. Evidence files at their original paths are not deleted.`,
+    "Delete case",
+  );
+  if (!ok) return;
+  const res = await api(`/api/cases/${id}`, { method: "DELETE" });
+  if (!res.ok) {
+    alert(res.body.error || "Delete failed");
+    return;
+  }
+  if (state.caseId === id) {
+    state.caseId = null;
+    document.getElementById("workspace").style.display = "none";
+  }
+  if (localStorage.getItem(LAST_CASE_KEY) === id) {
+    localStorage.removeItem(LAST_CASE_KEY);
+  }
+  loadCases();
+}
+
+function askConfirm(title, text, okLabel) {
+  return new Promise((resolve) => {
+    const overlay = document.getElementById("confirm-overlay");
+    const okBtn = document.getElementById("confirm-ok");
+    const cancelBtn = document.getElementById("confirm-cancel");
+    document.getElementById("confirm-title").textContent = title;
+    document.getElementById("confirm-text").textContent = text;
+    okBtn.textContent = okLabel || "Delete";
+    overlay.classList.add("open");
+    const done = (value) => {
+      overlay.classList.remove("open");
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      resolve(value);
+    };
+    okBtn.onclick = () => done(true);
+    cancelBtn.onclick = () => done(false);
+  });
+}
+
+// ---- Evidence tabs, polling, rail --------------------------------------
+
+let pollTimer = null;
+
+function startPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(pollLive, 500);
+  pollLive();
+}
+
+function isPendingStatus(status) {
+  return status === "parsing" || status === "pending";
+}
+
+function isFailureStatus(status) {
+  return !isPendingStatus(status) && status !== "ready";
+}
+
+function caseSettled() {
+  const live = Object.values(state.live);
+  return live.length > 0 && live.every((l) => !isPendingStatus(l.status));
+}
+
+async function pollLive() {
+  if (!state.caseId) {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+    return;
+  }
+  let body;
+  try {
+    const r = await fetch(`/api/cases/${state.caseId}`, { cache: "no-store" });
+    if (!r.ok) return;
+    body = await r.json();
+  } catch (e) {
+    return;
+  }
+  const nextLive = liveMap(body.live);
+  const changed = JSON.stringify(nextLive) !== JSON.stringify(state.live);
+  state.live = nextLive;
+  if (body.evidence) state.evidence = body.evidence;
+  if (changed) {
+    renderEvidenceTabs();
+    renderRail();
+  }
+
+  const active = state.sessionId ? state.live[state.sessionId] : null;
+  if (active && isPendingStatus(active.status)) {
+    const pct = active.percent != null ? `${active.percent}%` : "";
+    document.getElementById("progress-msg").textContent =
+      `${labelOf(state.sessionId)} ${pct} ${active.parsed ? "— " + active.parsed.toLocaleString() + " events" : ""}`.trim();
+    if (active.percent != null) setProgress(active.percent, false);
+  }
+
+  if (
+    active &&
+    active.status === "ready" &&
+    !state.loaded[state.sessionId]
+  ) {
+    state.loaded[state.sessionId] = true;
+    hideProgress();
+    if (state.viewAll) {
+      await loadOverview();
+      await loadEvents();
+    } else {
+      await activateTabData(state.sessionId);
+    }
+  }
+  if (active && isFailureStatus(active.status) && !state.loaded[state.sessionId]) {
+    state.loaded[state.sessionId] = true;
+    hideProgress();
+    showEvidenceFailure(active.error || `Evidence state: ${active.status}`);
+  }
+
+  if (caseSettled()) {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+    hideProgress();
+    if (state.viewAll && !state.loaded.__overview) {
+      state.loaded.__overview = true;
+      await loadOverview();
+      await loadEvents();
+    }
+  }
+}
+
+async function activateTabData(sid) {
+  const live = state.live[sid];
+  if (!live || live.status !== "ready") {
+    if (live && isFailureStatus(live.status)) {
+      showEvidenceFailure(live.error || `Evidence state: ${live.status}`);
+    }
+    return;
+  }
+  await loadSummary(sid);
+  await loadEvents();
+}
+
+function showEvidenceFailure(message) {
+  document.getElementById("tb-count").textContent = "Evidence unavailable";
+  document.getElementById("event-tbody").innerHTML = "";
+  document.getElementById("event-table").style.display = "none";
+  const empty = document.getElementById("empty-state");
+  empty.style.display = "flex";
+  empty.textContent = message || "This evidence could not be parsed.";
+}
+
+function activateEvidence(id) {
+  if (!id) return;
+  if (id === state.sessionId && !state.viewAll) return;
+  state.sessionId = id;
+  state.page = 1;
+  state.selectedEvent = null;
+  state.selectedFull = null;
+  state.selectedSessionId = null;
+  state.selectedLabel = "";
+  document.getElementById("note-strip").style.display = "none";
+  document.getElementById("detail-content").innerHTML =
+    '<div style="color:var(--text-dim);font-size:12px;margin-top:8px;">Select an event to view details.</div>';
+  renderEvidenceTabs();
+  persistUiState();
+
+  if (state.viewAll) {
+    loadOverview();
+    loadEvents();
+    return;
+  }
+
+  const live = state.live[id];
+  if (live && live.status === "ready") {
+    state.loaded[id] = true;
+    activateTabData(id);
+  } else if (live && isFailureStatus(live.status)) {
+    state.loaded[id] = true;
+    showEvidenceFailure(live.error || `Evidence state: ${live.status}`);
+  } else {
+    state.loaded[id] = false;
+    showProgress("Parsing evidence", "Waiting for the parser...");
+    startPolling();
+  }
+}
+
+function cycleEvidence(step) {
+  if (!state.evidence.length) return;
+  const current = state.evidence.findIndex((e) => e.id === state.sessionId);
+  const next =
+    (current + step + state.evidence.length) % state.evidence.length;
+  if (state.viewAll) setViewAll(false);
+  activateEvidence(state.evidence[next].id);
+}
+
+function renderEvidenceTabs() {
+  const wrap = document.getElementById("evidence-tabs");
+  wrap.innerHTML = "";
+  state.evidence.forEach((ev) => {
+    const live = state.live[ev.id] || {};
+    const status = live.status || ev.parse.status || "pending";
+    const tab = document.createElement("div");
+    tab.className = "ev-tab";
+    tab.setAttribute("role", "tab");
+    if (ev.id === state.sessionId && !state.viewAll) tab.classList.add("active");
+    tab.onclick = () => {
+      if (state.viewAll) setViewAll(false);
+      activateEvidence(ev.id);
+    };
+
+    const dot = document.createElement("span");
+    dot.className = "ev-dot status-" + status;
+
+    const label = document.createElement("span");
+    label.className = "ev-label";
+    label.textContent = ev.label;
+
+    const meta = document.createElement("span");
+    meta.className = "ev-meta";
+    if (status === "ready") {
+      meta.textContent = (live.total || ev.parse.events || 0).toLocaleString();
+    } else if (status === "parsing" && live.percent != null) {
+      meta.textContent = live.percent + "%";
+    } else {
+      meta.textContent = status;
+    }
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "ev-close";
+    close.textContent = "×";
+    close.title = "Remove this evidence reference (the file stays on disk)";
+    close.onclick = (e) => {
+      e.stopPropagation();
+      removeEvidence(ev.id, ev.label);
+    };
+
+    tab.appendChild(dot);
+    tab.appendChild(label);
+    tab.appendChild(meta);
+    tab.appendChild(close);
+    wrap.appendChild(tab);
+  });
+}
+
+function renderRail() {
+  document.getElementById("rail-case-id").textContent = shortId(state.caseId);
+  const list = document.getElementById("rail-evidence");
+  list.innerHTML = "";
+  state.evidence.forEach((ev) => {
+    const live = state.live[ev.id] || {};
+    const status = live.status || ev.parse.status || "pending";
+    const li = document.createElement("li");
+    li.className = "rail-ev";
+    li.title = ev.path;
+
+    const top = document.createElement("div");
+    top.className = "rail-ev-top";
+    const name = document.createElement("span");
+    name.className = "rail-ev-name";
+    name.textContent = ev.label;
+    const pill = document.createElement("span");
+    pill.className = "pill pill-" + status;
+    pill.textContent = status;
+    top.appendChild(name);
+    top.appendChild(pill);
+
+    const meta = document.createElement("div");
+    meta.className = "rail-ev-meta";
+    const events =
+      status === "ready"
+        ? (live.total || ev.parse.events || 0).toLocaleString() + " events"
+        : status === "parsing"
+          ? (live.percent != null ? live.percent + "%" : "parsing")
+          : status;
+    meta.textContent = `${events} · ${(ev.sha256 || "").slice(0, 12)}…`;
+
+    const host = document.createElement("div");
+    host.className = "rail-ev-path";
+    host.textContent = ev.original_name || ev.path;
+
+    li.appendChild(top);
+    li.appendChild(meta);
+    li.appendChild(host);
+    li.onclick = () => {
+      if (state.viewAll) setViewAll(false);
+      activateEvidence(ev.id);
+    };
+    list.appendChild(li);
+  });
+}
+
+function toggleAddEvidence(force) {
+  const form = document.getElementById("add-evidence-form");
+  const show = force !== undefined ? force : form.style.display === "none";
+  form.style.display = show ? "flex" : "none";
+  document.getElementById("add-evidence-error").textContent = "";
+  if (show) document.getElementById("add-evidence-path").focus();
+}
+
+async function addEvidence() {
+  const err = document.getElementById("add-evidence-error");
+  const path = document.getElementById("add-evidence-path").value.trim();
+  const label = document.getElementById("add-evidence-label").value.trim();
+  if (!path) {
+    err.textContent = "Paste the absolute path of an .evtx file.";
+    return;
+  }
+  err.textContent = "Validating the path and hashing the file…";
+  const { ok, body } = await api(`/api/cases/${state.caseId}/evidence`, {
+    method: "POST",
+    body: JSON.stringify({ path, label }),
+  });
+  if (!ok) {
+    const roots = (body.allowed_roots || []).join(", ");
+    err.textContent =
+      (body.error || "Could not add the evidence.") +
+      (roots ? ` Allowed roots: ${roots}` : "");
+    return;
+  }
+  err.textContent = "";
+  toggleAddEvidence(false);
+  document.getElementById("add-evidence-path").value = "";
+  document.getElementById("add-evidence-label").value = "";
+
+  state.evidence = body.evidence || state.evidence;
+  state.live = liveMap(body.live);
+  state.annotations = indexAnnotations(body.annotations);
+  const added = state.evidence[state.evidence.length - 1];
+  if (added) {
+    state.sessionId = added.id;
+    state.loaded[added.id] = false;
+    renderEvidenceTabs();
+    renderRail();
+    showProgress(`Parsing ${added.label}`, "Starting parser...");
+    startPolling();
+  }
+}
+
+async function removeEvidence(id, label) {
+  const ok = await askConfirm(
+    "Remove evidence",
+    `Remove “${label}” from this case?\n\nThe evidence file at its original path is not deleted.`,
+    "Remove",
+  );
+  if (!ok) return;
+  if (state.caseId === null) return;
+  const res = await api(`/api/cases/${state.caseId}/evidence/${id}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    alert(res.body.error || "Could not remove the evidence.");
+    return;
+  }
+  const caseBody = res.body.case || {};
+  state.evidence = caseBody.evidence || [];
+  state.live = liveMap(caseBody.live);
+  state.annotations = indexAnnotations(caseBody.annotations);
+  if (state.sessionId === id) {
+    state.sessionId = (state.evidence[0] && state.evidence[0].id) || null;
+    state.loaded[state.sessionId] = false;
+  }
+  if (!state.evidence.length) {
+    closeCase();
+    return;
+  }
+  renderEvidenceTabs();
+  renderRail();
+  startPolling();
+  activateEvidence(state.sessionId);
+}
+
+function setViewAll(on) {
+  state.viewAll = !!on;
+  document.getElementById("all-evidence").checked = state.viewAll;
+  state.page = 1;
+  if (!state.evidence.length) return;
+  if (state.viewAll) {
+    loadOverview();
+    loadEvents();
+  } else if (state.sessionId) {
+    loadSummary(state.sessionId);
+    loadEvents();
+  }
+  renderEvidenceTabs();
+}
+
+let uiStateTimer = null;
+function persistUiState() {
+  if (!state.caseId || !state.sessionId) return;
+  clearTimeout(uiStateTimer);
+  uiStateTimer = setTimeout(() => {
+    api(`/api/cases/${state.caseId}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        ui_state: {
+          open_tabs: state.evidence.map((e) => e.id),
+          active_tab: state.sessionId,
+        },
+      }),
+    });
+  }, 600);
 }
 
 function setProgress(pct, indeterminate) {
@@ -66,55 +701,33 @@ async function createCase() {
   if (!title) return showCaseError("Give the case a name.");
   if (!path) return showCaseError("Paste the absolute path of an .evtx file.");
   showCaseError("");
+  showProgress("Opening case", "Validating the path and hashing the file...");
 
-  const prog = document.getElementById("progress-overlay");
-  prog.style.display = "flex";
-  document.getElementById("progress-title").textContent = "Opening case";
-  document.getElementById("progress-msg").textContent =
-    "Validating the path and hashing the file...";
-  setProgress(0, true);
+  const { ok, body } = await api("/api/cases", {
+    method: "POST",
+    body: JSON.stringify({ title, path }),
+  });
 
-  let response;
-  try {
-    response = await fetch("/api/cases", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, path }),
-    });
-  } catch (err) {
-    prog.style.display = "none";
-    return showCaseError("Cannot reach the server: " + err.message);
-  }
-
-  let body = {};
-  try {
-    body = await response.json();
-  } catch (e) {}
-
-  if (!response.ok) {
-    prog.style.display = "none";
+  if (!ok) {
+    hideProgress();
     const roots = (body.allowed_roots || []).join(", ");
-    return showCaseError(
+    showCaseError(
       (body.error || "Could not open the case.") +
         (roots ? ` Allowed roots: ${roots}` : ""),
     );
+    return;
   }
 
   const evidence = (body.evidence || [])[0];
   if (!evidence) {
-    prog.style.display = "none";
-    return showCaseError("The case was created without evidence.");
+    hideProgress();
+    showCaseError("The case was created without evidence.");
+    return;
   }
 
-  state.caseId = body.case_id;
-  state.caseTitle = body.title;
-  state.sessionId = evidence.id;
-  document.getElementById("upload-overlay").style.display = "none";
-  document.getElementById("title-file-info").textContent =
-    `${body.title} — ${evidence.label}`;
-  document.getElementById("progress-title").textContent = "Parsing Event Log";
-  document.getElementById("progress-msg").textContent = "Starting parser...";
-  startPolling(evidence.id, prog, evidence.label);
+  document.getElementById("case-title-input").value = "";
+  document.getElementById("case-path-input").value = "";
+  enterWorkspace(body, { progress: true });
 }
 
 function resetViewForNewFile() {
@@ -168,71 +781,52 @@ function resetViewForNewFile() {
   resetTimeRangeUI();
 }
 
-function startPolling(sid, prog, fname) {
-  setProgress(0, true);
-  let lastTotal = 0;
-  const interval = setInterval(async () => {
-    try {
-      const r = await fetch(`/status/${sid}`);
-      const j = await r.json();
 
-      if (j.status === "parsing") {
-        const hasPct = j.percent !== null && j.percent !== undefined;
-        const pct = hasPct ? j.percent : 0;
-        const parsed = j.parsed || 0;
-        setProgress(pct, !hasPct);
-        document.getElementById("progress-msg").textContent = hasPct
-          ? `${j.engine === "rust" ? "Fast parser — " : ""}${parsed.toLocaleString()} events — ${pct}%`
-          : `${parsed.toLocaleString()} events parsed...`;
-        lastTotal = parsed;
-      } else if (j.status === "done") {
-        clearInterval(interval);
-        setProgress(100, false);
-        document.getElementById("progress-msg").textContent =
-          `${(j.total || lastTotal).toLocaleString()} events — ready`;
-        // Let the 100% frame paint before swapping views.
-        setTimeout(async () => {
-          prog.style.display = "none";
-          resetViewForNewFile();
-          await loadSummary(sid);
-          await loadEvents();
-        }, 220);
-      } else if (j.status === "error") {
-        clearInterval(interval);
-        prog.style.display = "none";
-        alert("Parse error: " + (j.error || "unknown error"));
-      }
-    } catch (e) {
-      /* retry */
-    }
-  }, 300);
-}
-
-async function loadSummary(sid) {
-  const r = await fetch(`/summary/${sid}`);
-  const j = await r.json();
-  state.summaryData = j;
-
+function writeStats(j) {
   const parseErrors = j.errors || 0;
   document.getElementById("sv-errors").textContent =
     parseErrors.toLocaleString();
   document.getElementById("sv-errors-stat").style.display =
     parseErrors > 0 ? "" : "none";
-
-  document.getElementById("sv-total").textContent =
-    j.total.toLocaleString();
+  const counts = j.level_counts || {};
+  document.getElementById("sv-total").textContent = (
+    j.total || 0
+  ).toLocaleString();
   document.getElementById("sv-crit").textContent = (
-    j.level_counts["Critical"] || 0
+    counts["Critical"] || 0
   ).toLocaleString();
   document.getElementById("sv-err").textContent = (
-    j.level_counts["Error"] || 0
+    counts["Error"] || 0
   ).toLocaleString();
   document.getElementById("sv-warn").textContent = (
-    j.level_counts["Warning"] || 0
+    counts["Warning"] || 0
   ).toLocaleString();
   document.getElementById("sv-info").textContent = (
-    j.level_counts["Information"] || 0
+    counts["Information"] || 0
   ).toLocaleString();
+}
+
+// The merged view of every ready evidence: totals, levels, one timeline.
+async function loadOverview() {
+  if (!state.caseId) return;
+  const r = await fetch(`/api/cases/${state.caseId}/overview`, {
+    cache: "no-store",
+  });
+  if (!r.ok) return;
+  const j = await r.json();
+  state.summaryData = j;
+  writeStats(j);
+  resetTimeRangeUI();
+  renderTimeline(j.timeline);
+}
+
+async function loadSummary(sid) {
+  const r = await fetch(`/summary/${sid}`);
+  if (!r.ok) return;
+  const j = await r.json();
+  state.summaryData = j;
+
+  writeStats(j);
 
   // New file: drop any previous time range, then draw the histogram
   resetTimeRangeUI();
@@ -279,12 +873,34 @@ async function loadSummary(sid) {
 }
 
 // TIMELINE
+function tzIsLocal() {
+  return String(state.caseTimezone || "").startsWith("local");
+}
+
+function fmtClock(epoch) {
+  return new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(epoch * 1000));
+}
+
 function fmtTs(epoch) {
   if (epoch == null) return "";
+  if (tzIsLocal()) return fmtClock(epoch) + " LOCAL";
   return (
     new Date(epoch * 1000).toISOString().slice(0, 19).replace("T", " ") +
     " UTC"
   );
+}
+
+function fmtRowTime(ev) {
+  if (tzIsLocal() && ev.ts != null) return fmtClock(ev.ts);
+  return ev.time;
 }
 
 function renderTimeline(tl) {
@@ -553,9 +1169,13 @@ function buildEventParams() {
 }
 
 async function loadEvents() {
-  if (!state.sessionId) return;
+  if (!state.sessionId && !state.viewAll) return;
+  if (state.viewAll && !state.caseId) return;
 
   const params = buildEventParams();
+  const url = state.viewAll
+    ? `/api/cases/${state.caseId}/events?${params}`
+    : `/events/${state.sessionId}?${params}`;
 
   const tableWrap = document.getElementById("event-table-wrap");
   tableWrap.classList.add("is-loading");
@@ -569,9 +1189,7 @@ async function loadEvents() {
 
   let j;
   try {
-    const r = await fetch(`/events/${state.sessionId}?${params}`, {
-      signal: ctrl.signal,
-    });
+    const r = await fetch(url, { signal: ctrl.signal });
     j = await r.json();
     if (!r.ok || !Array.isArray(j.events)) {
       tableWrap.classList.remove("is-loading");
@@ -599,6 +1217,7 @@ async function loadEvents() {
     `${j.total.toLocaleString()} events`;
 
   const tbl = document.getElementById("event-table");
+  tbl.classList.toggle("view-all", state.viewAll);
   const empty = document.getElementById("empty-state");
   if (j.events.length === 0) {
     tbl.style.display = "none";
@@ -616,14 +1235,19 @@ function renderTable(events) {
     const tr = document.createElement("tr");
     tr.dataset.level = ev.level;
     if (ev.notable) tr.classList.add("notable");
+    const rowSid = ev.session_id || state.sessionId;
+    const starred = state.annotations[rowSid + ":" + String(ev.record_id)]
+      ? "<span class=\"star-mark\" title=\"Starred\">★</span>"
+      : "";
     tr.innerHTML = `
 <td><span class="lvl lvl-${ev.level}"><span class="lvl-dot lvl-dot-${ev.level}"></span>${ev.level}</span></td>
+<td class="c-evidence" title="${escHtml(ev.label || "")}">${escHtml(ev.label || "")}</td>
 <td><span class="eid-val">${ev.event_id}</span></td>
-<td class="c-time">${ev.time}</td>
+<td class="c-time">${fmtRowTime(ev)}</td>
 <td class="c-source" title="${escHtml(ev.source)}">${escHtml(shortSource(ev.source))}</td>
 <td data-col-cell="computer" class="c-computer" title="${escHtml(ev.computer || "")}">${escHtml(ev.computer || "—")}</td>
 <td data-col-cell="channel" class="c-channel" title="${escHtml(ev.channel || "")}">${escHtml(ev.channel || "—")}</td>
-<td class="c-message" title="${escHtml(ev.message)}">${escHtml(ev.message)}</td>
+<td class="c-message" title="${escHtml(ev.message)}">${starred}${escHtml(ev.message)}</td>
     `;
     tr.onclick = () => selectEvent(ev, tr);
     tbody.appendChild(tr);
@@ -652,14 +1276,17 @@ async function selectEvent(ev, tr) {
     .forEach((r) => r.classList.remove("selected"));
   tr.classList.add("selected");
   state.selectedEvent = ev;
+  state.selectedSessionId = ev.session_id || state.sessionId;
+  state.selectedLabel = ev.label || labelOf(state.selectedSessionId);
 
-  // fetch full detail
+  // fetch full detail from the evidence the row came from
   const r = await fetch(
-    `/event_detail/${state.sessionId}/${ev.record_id}`,
+    `/event_detail/${state.selectedSessionId}/${ev.record_id}`,
   );
   const full = r.ok ? await r.json() : ev;
   state.selectedFull = full;
   renderDetail(full);
+  renderNoteStrip();
 }
 
 function switchTab(e, tab) {
@@ -784,11 +1411,12 @@ function renderDetail(ev) {
     dc.innerHTML = `<div class="detail-general">
 <div class="field-row"><span class="field-key">Event ID</span><span class="field-val">${ev.event_id}${notableBadge} ${eidPivot}</span></div>
 <div class="field-row"><span class="field-key">Level</span><span class="field-val">${ev.level}</span></div>
-<div class="field-row"><span class="field-key">Date and Time (UTC)</span><span class="field-val">${ev.time} ${timePivot}</span></div>
+<div class="field-row"><span class="field-key">Date and Time (${tzIsLocal() ? "local" : "UTC"})</span><span class="field-val">${fmtRowTime(ev)} ${timePivot}</span></div>
 <div class="field-row"><span class="field-key">Source</span><span class="field-val">${escHtml(ev.source)} ${ev.source ? pivotBtn(`source:"${ev.source}"`, "filter") : ""}</span></div>
 <div class="field-row"><span class="field-key">Channel</span><span class="field-val">${escHtml(ev.channel || "—")} ${ev.channel ? pivotBtn(`channel:"${ev.channel}"`, "filter") : ""}</span></div>
 <div class="field-row"><span class="field-key">Computer</span><span class="field-val">${escHtml(ev.computer || "—")} ${ev.computer ? pivotBtn(`computer:"${ev.computer}"`, "filter") : ""}</span></div>
 <div class="field-row"><span class="field-key">Task Category</span><span class="field-val">${escHtml(ev.task || "—")}</span></div>
+${state.selectedLabel ? `<div class="field-row"><span class="field-key">Evidence</span><span class="field-val">${escHtml(state.selectedLabel)}</span></div>` : ""}
 <div class="field-row"><span class="field-key">Record ID</span><span class="field-val">${ev.record_id || "—"}</span></div>
 <div class="field-row"><span class="field-key">Message</span><span class="field-val">${escHtml(ev.message)}</span></div>
 ${dataRows ? `<div class="field-row" style="align-items:start"><span class="field-key">Event Data</span><span class="field-val">${dataRows}</span></div>` : ""}
@@ -1906,6 +2534,248 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// ===========================================================================
+// NOTEBOOK: star / note / tag, saved searches
+// ===========================================================================
+
+function noteStatus(text) {
+  const el = document.getElementById("note-status");
+  if (!el) return;
+  el.textContent = text || "";
+  if (text) setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 2200);
+}
+
+function renderNoteStrip() {
+  const ev = state.selectedFull || state.selectedEvent;
+  const strip = document.getElementById("note-strip");
+  if (!ev || !state.caseId) {
+    strip.style.display = "none";
+    return;
+  }
+  strip.style.display = "flex";
+  const a = annotationFor(ev) || { starred: false, tags: [], note: "" };
+  const star = document.getElementById("star-btn");
+  star.textContent = a.starred ? "★" : "☆";
+  star.classList.toggle("on", !!a.starred);
+  star.setAttribute("aria-pressed", a.starred ? "true" : "false");
+  document.getElementById("note-input").value = a.note || "";
+  document.getElementById("tag-input").value = (a.tags || []).join(", ");
+}
+
+async function saveAnnotation(overrides = {}) {
+  const ev = state.selectedFull || state.selectedEvent;
+  if (!ev || !state.caseId) return;
+  const sid = state.selectedSessionId || state.sessionId;
+  const current = annotationFor(ev) || { starred: false, tags: [], note: "" };
+  const tags = (document.getElementById("tag-input").value || "")
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 20);
+  const payload = {
+    session_id: sid,
+    record_id: Number(ev.record_id),
+    starred:
+      overrides.starred !== undefined ? overrides.starred : !!current.starred,
+    tags,
+    note: (document.getElementById("note-input").value || "").slice(0, 2000),
+  };
+  const res = await api(`/api/cases/${state.caseId}/annotations`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    noteStatus(res.body.error || "Save failed");
+    return;
+  }
+  state.annotations = indexAnnotations(res.body.annotations);
+  renderNoteStrip();
+  renderStarredCount();
+  renderTable(state.allEvents);
+  noteStatus("Saved");
+}
+
+async function toggleStar() {
+  const ev = state.selectedFull || state.selectedEvent;
+  if (!ev) return;
+  const current = annotationFor(ev);
+  await saveAnnotation({ starred: !(current && current.starred) });
+}
+
+function renderStarredCount() {
+  const el = document.getElementById("rail-starred");
+  if (!el) return;
+  const starred = Object.values(state.annotations).filter((a) => a.starred);
+  el.textContent = starred.length
+    ? `${starred.length} starred record(s)`
+    : "No starred records yet.";
+}
+
+function renderSavedSearches() {
+  const ul = document.getElementById("saved-search-list");
+  if (!ul) return;
+  ul.innerHTML = "";
+  if (!state.savedSearches.length) {
+    ul.innerHTML = '<li class="rail-note">None yet.</li>';
+    return;
+  }
+  state.savedSearches.forEach((s) => {
+    const li = document.createElement("li");
+    li.className = "saved-search";
+    const apply = document.createElement("button");
+    apply.type = "button";
+    apply.className = "saved-search-name";
+    apply.textContent = s.name;
+    apply.title = s.filter;
+    apply.onclick = () => applySavedSearch(s.filter);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "saved-search-del";
+    del.textContent = "×";
+    del.title = "Delete this saved search";
+    del.onclick = () => deleteSavedSearch(s.name);
+    li.appendChild(apply);
+    li.appendChild(del);
+    ul.appendChild(li);
+  });
+}
+
+function applySavedSearch(filter) {
+  const input = document.getElementById("search-input");
+  input.value = filter || "";
+  applyQuery();
+}
+
+async function saveSearch() {
+  if (!state.caseId) return;
+  const nameEl = document.getElementById("saved-search-name");
+  const name = (nameEl.value || "").trim();
+  const filter = document.getElementById("search-input").value.trim();
+  if (!name) {
+    nameEl.focus();
+    return;
+  }
+  const res = await api(`/api/cases/${state.caseId}/saved-searches`, {
+    method: "PUT",
+    body: JSON.stringify({ name, filter }),
+  });
+  if (!res.ok) {
+    alert(res.body.error || "Could not save the search.");
+    return;
+  }
+  state.savedSearches = res.body.saved_searches || [];
+  nameEl.value = "";
+  renderSavedSearches();
+}
+
+async function deleteSavedSearch(name) {
+  if (!state.caseId) return;
+  const res = await api(
+    `/api/cases/${state.caseId}/saved-searches/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok) {
+    alert(res.body.error || "Could not delete the saved search.");
+    return;
+  }
+  state.savedSearches = res.body.saved_searches || [];
+  renderSavedSearches();
+}
+
+// ===========================================================================
+// TIMEZONE (labels only: the log facts themselves are never rewritten)
+// ===========================================================================
+
+function applyTimezoneUi() {
+  const title = tzIsLocal() ? "Local" : "UTC";
+  document.getElementById("tz-btn").textContent = title;
+  document.getElementById("time-zone-label").textContent = title.toUpperCase();
+}
+
+async function toggleTimezone() {
+  if (!state.caseId) return;
+  const zone = tzIsLocal()
+    ? "UTC"
+    : "local " + (Intl.DateTimeFormat().resolvedOptions().timeZone || "local");
+  state.caseTimezone = zone;
+  applyTimezoneUi();
+  await api(`/api/cases/${state.caseId}`, {
+    method: "PUT",
+    body: JSON.stringify({ timezone: zone }),
+  });
+  if (state.viewAll) {
+    loadOverview();
+    loadEvents();
+  } else if (state.sessionId) {
+    loadSummary(state.sessionId);
+    loadEvents();
+  }
+  if (state.selectedFull) renderDetail(state.selectedFull);
+}
+
+// ===========================================================================
+// THEME
+// ===========================================================================
+
+function currentTheme() {
+  try {
+    return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
+  } catch (e) {
+    return "dark";
+  }
+}
+
+function applyTheme(theme) {
+  const light = theme === "light";
+  document.body.classList.toggle("light", light);
+  const btn = document.getElementById("theme-btn");
+  if (btn) btn.textContent = light ? "Dark" : "Light";
+  try {
+    localStorage.setItem(THEME_KEY, light ? "light" : "dark");
+  } catch (e) {
+    /* private mode: the toggle still works for this page */
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === "light" ? "dark" : "light");
+}
+
+// ===========================================================================
+// KEYBOARD: evidence navigation and view toggles
+// ===========================================================================
+
+document.addEventListener("keydown", (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey) return;
+  if (document.getElementById("confirm-overlay").classList.contains("open")) return;
+  if (!state.caseId) return;
+  const key = e.key;
+  if (key === "ArrowRight") {
+    e.preventDefault();
+    cycleEvidence(1);
+  } else if (key === "ArrowLeft") {
+    e.preventDefault();
+    cycleEvidence(-1);
+  } else if (/^[1-9]$/.test(key)) {
+    const ev = state.evidence[Number(key) - 1];
+    if (ev) {
+      if (state.viewAll) setViewAll(false);
+      activateEvidence(ev.id);
+    }
+  } else if (key.toLowerCase() === "a") {
+    setViewAll(!state.viewAll);
+  } else if (key.toLowerCase() === "z") {
+    toggleTimezone();
+  } else if (key.toLowerCase() === "t") {
+    toggleTheme();
+  } else if (key.toLowerCase() === "w") {
+    closeCase();
+  } else if (key.toLowerCase() === "s") {
+    e.preventDefault();
+    toggleStar();
+  }
+});
+
 // INIT
 loadMcpStatus();
 loadColumnPrefs();
@@ -1913,4 +2783,5 @@ applyColumnVisibility();
 loadVolumePref();
 applyVolumeVisibility();
 updateSortIndicators();
-document.getElementById("upload-overlay").style.display = "flex";
+applyTheme(currentTheme());
+showWelcome();

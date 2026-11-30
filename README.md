@@ -12,10 +12,10 @@ Python, no desktop app — one Rust binary serves the API and a small static UI.
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
 the original XML, and **hand the same session to a local AI agent over MCP**.
 
-> **Status (M0):** this repo is forked from `evtx_viewer` at tag `v0.1.0` and
-> currently carries the fast viewer's features under an isolated identity
-> (binary, config, port, MCP key). Case persistence, multi-evidence workspace,
-> Findings UI and process tree are planned, not implemented yet.
+> **Status (M2):** forked from `evtx_viewer` at tag `v0.1.0` with an isolated
+> identity (binary, config, port, MCP key). Path-only cases, the Welcome/case
+> manager and a multi-evidence workspace are implemented. Findings UI, process
+> tree and case correlation are planned, not implemented yet.
 
 ---
 
@@ -37,6 +37,14 @@ Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting
 
 ## Highlights
 
+- **Cases, not tabs** — Welcome lists every case on disk; each case holds up to
+  eight evidence files referenced by path, with SHA-256 verification on open and
+  re-verification before every parse.
+- **Evidence tabs and a merged view** — switch evidence without losing filters;
+  **All evidence** searches, sorts and builds one timeline across every file, and
+  each row names the evidence it came from.
+- **Notebook that survives refresh** — star a record, add tags and a note, save a
+  search; all of it lives in `case.json`.
 - **Triage at a glance** — summary strip, severity rails, and a `NOTABLE` badge
   driven by one embedded event-ID catalog (no second hardcoded list).
 - **Timeline brush** — drag across the histogram to filter; the range survives
@@ -101,10 +109,19 @@ directory by default, or whatever `EVTXWB_EVIDENCE_ROOTS` (colon-separated) /
 
 1. **New case** — a name plus the path of an `.evtx` file; the server validates
    the path, hashes the file and starts parsing with chunk progress.
-2. **Read the summary** — totals, severity split, and the volume histogram.
-3. **Narrow** — brush the timeline, type a query, or use the sidebar filters.
-4. **Inspect** — click a row for EventData, the original XML, and pivot buttons.
-5. **Export** — CSV of the whole filtered result set.
+2. **Add evidence** — `+ Evidence` takes another path; each file becomes a tab
+   and appears in the right-hand rail with its status, event count and hash.
+3. **Read the summary** — totals, severity split, and the volume histogram.
+4. **Narrow** — brush the timeline, type a query, or use the sidebar filters.
+   With **All evidence** on, filters run across every evidence at once.
+5. **Inspect** — click a row for EventData, the original XML, and pivot buttons.
+6. **Write it down** — star the record, add a note and tags, save the search.
+7. **Export** — CSV of the whole filtered result set (per evidence).
+8. **Close case** — returns to Welcome; the case and its evidence stay on disk.
+
+Shortcuts: `Alt+←/→` or `Alt+1…9` switch evidence, `Alt+A` toggles All evidence,
+`Alt+Z` switches UTC/local timestamps, `Alt+T` light/dark, `Alt+W` closes the
+case.
 
 ---
 
@@ -170,6 +187,7 @@ Full reference, security model and client snippets: [docs/MCP.md](docs/MCP.md).
 | [docs/QUERY.md](docs/QUERY.md) | Search syntax: filters, negation, regex, logic rules, examples, autocomplete |
 | [docs/API.md](docs/API.md) | HTTP API: every endpoint, `/events` parameters, status and error shapes |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How parsing, indexing and filtering work, project layout, benchmarks, limitations |
+| [docs/CASE_FORMAT.md](docs/CASE_FORMAT.md) | `case.json` v1: fields, integrity states, quotas, what is not portable |
 
 ---
 
@@ -198,8 +216,10 @@ and is used with attribution under its terms of use.
 - **Deleting a case keeps the evidence.** Only the case directory is removed;
   the `.evtx` files at the referenced paths are never touched.
 - **No MCP progress notifications** (rmcp 3.12 limitation); calls stay short instead.
-- **Dark theme only**, and the UI does not yet expose the findings rules — they
-  are available to agents today and to the UI next.
+- **Findings, process tree and case correlation are not in the UI yet** — the
+  findings rules are available to agents today; the UI gets them in M3.
+- **Resume is a click, not automatic.** After a browser reload the Welcome screen
+  offers *Resume last case*; nothing is parsed until you click it.
 
 ---
 

@@ -13,6 +13,7 @@ use evtx_workbench::{
     case, catalog, config, csvout, evidence, identity, logon, mcp, model, parse, query,
 };
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -589,6 +590,313 @@ async fn remove_evidence(
 }
 
 // ---------------------------------------------------------------------------
+// Case-wide reads: merged events and merged overview across every ready
+// evidence file. Read-only GETs, like the per-session ones above.
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct CaseSessionCount {
+    id: String,
+    label: String,
+    status: String,
+    /// Events in this evidence that matched the filters.
+    total: usize,
+}
+
+/// One merged row. Carries the evidence it came from, so every row can be
+/// traced back to the manifest (and the tab it belongs to).
+#[derive(Serialize)]
+struct MergedRow {
+    session_id: String,
+    label: String,
+    record_id: String,
+    event_id: u32,
+    level: &'static str,
+    time: String,
+    ts: Option<i64>,
+    source: String,
+    channel: String,
+    computer: String,
+    task: String,
+    message: String,
+    notable: bool,
+}
+
+#[derive(Serialize)]
+struct MergedEventsOut {
+    total: usize,
+    page: usize,
+    per_page: usize,
+    pages: usize,
+    events: Vec<MergedRow>,
+    sessions: Vec<CaseSessionCount>,
+}
+
+#[derive(Serialize)]
+struct CaseOverviewOut {
+    total: usize,
+    errors: u64,
+    level_counts: serde_json::Map<String, serde_json::Value>,
+    timeline: model::Timeline,
+    sessions: Vec<CaseSessionCount>,
+}
+
+/// One entry per evidence reference: the `SessionData` when it is parsed in this
+/// process, and the status text the UI shows otherwise.
+fn case_evidence(
+    state: &AppState,
+    manifest: &case::CaseManifest,
+) -> Vec<(case::EvidenceRef, Option<Arc<model::SessionData>>, String)> {
+    let sessions = state.sessions.read().unwrap();
+    manifest
+        .evidence
+        .iter()
+        .map(|ev| match sessions.get(&ev.id) {
+            Some(session) => {
+                let st = session.state.read().unwrap();
+                let status = match st.status {
+                    Status::Parsing => "parsing",
+                    Status::Done => "ready",
+                    Status::Error => "error",
+                };
+                (ev.clone(), st.data.clone(), status.to_string())
+            }
+            None => (ev.clone(), None, ev.parse.status.clone()),
+        })
+        .collect()
+}
+
+/// Merges per-evidence timelines into one histogram. Buckets are chosen so the
+/// result stays near the documented ~120-bucket budget.
+fn merge_timelines(datas: &[Arc<model::SessionData>]) -> model::Timeline {
+    let mut start = i64::MAX;
+    let mut end = i64::MIN;
+    for data in datas {
+        for event in &data.events {
+            if let Some(ts) = event.ts {
+                start = start.min(ts);
+                end = end.max(ts);
+            }
+        }
+    }
+    if start > end {
+        return model::Timeline {
+            bucket: 300,
+            start: 0,
+            end: 0,
+            buckets: Vec::new(),
+        };
+    }
+
+    let span = (end - start).max(1);
+    let mut bucket = 300i64;
+    if span / bucket > 120 {
+        bucket = ((span + 119) / 120).max(1);
+    }
+    let count = ((end - start) / bucket + 1) as usize;
+    let mut buckets = vec![model::Bucket::default(); count];
+    for (i, b) in buckets.iter_mut().enumerate() {
+        b.t = start + i as i64 * bucket;
+    }
+    for data in datas {
+        for event in &data.events {
+            let Some(ts) = event.ts else { continue };
+            let idx = (((ts - start) / bucket) as usize).min(count - 1);
+            let b = &mut buckets[idx];
+            b.total += 1;
+            match event.level {
+                model::Level::Critical => b.crit += 1,
+                model::Level::Error => b.err += 1,
+                model::Level::Warning => b.warn += 1,
+                model::Level::Information => b.info += 1,
+                model::Level::Verbose => b.verb += 1,
+            }
+        }
+    }
+    model::Timeline {
+        bucket,
+        start,
+        end,
+        buckets,
+    }
+}
+
+/// Events from every ready evidence of the case, merged in time order. Every
+/// row names its `session_id` and evidence label.
+async fn case_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+    let prepared = case_evidence(&state, &manifest);
+    let page = int_param(&params, "page", 1, 1, 1_000_000);
+    let per_page = int_param(&params, "per_page", 100, 1, PER_PAGE_MAX);
+
+    let mut merged: Vec<(usize, u32)> = Vec::new();
+    let mut sessions = Vec::new();
+    for (si, (ev, data, status)) in prepared.iter().enumerate() {
+        let mut matched = 0;
+        if let Some(data) = data {
+            let idxs = query::filter_events(data, &params);
+            matched = idxs.len();
+            merged.extend(idxs.iter().map(|&i| (si, i)));
+        }
+        sessions.push(CaseSessionCount {
+            id: ev.id.clone(),
+            label: ev.label.clone(),
+            status: status.clone(),
+            total: matched,
+        });
+    }
+
+    let sort = query::sort_spec(&params);
+    match sort.key {
+        Some("level") => {
+            merged.sort_by(|a, b| {
+                let la = prepared[a.0].1.as_ref().unwrap().events[a.1 as usize]
+                    .level
+                    .order();
+                let lb = prepared[b.0].1.as_ref().unwrap().events[b.1 as usize]
+                    .level
+                    .order();
+                la.cmp(&lb).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1))
+            });
+            if sort.descending {
+                merged.reverse();
+            }
+        }
+        _ => {
+            merged.sort_by(|a, b| {
+                let ta = prepared[a.0].1.as_ref().unwrap().events[a.1 as usize].ts;
+                let tb = prepared[b.0].1.as_ref().unwrap().events[b.1 as usize].ts;
+                match (ta, tb) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => Ordering::Equal,
+                }
+                .then(a.0.cmp(&b.0))
+                .then(a.1.cmp(&b.1))
+            });
+            if sort.descending {
+                merged.reverse();
+            }
+        }
+    }
+
+    let total = merged.len();
+    let start = (page - 1).saturating_mul(per_page);
+    let end = (start + per_page).min(total);
+    let events = if start >= total {
+        Vec::new()
+    } else {
+        merged[start..end]
+            .iter()
+            .map(|&(si, i)| {
+                let (ev, data, _) = &prepared[si];
+                let event = &data.as_ref().unwrap().events[i as usize];
+                MergedRow {
+                    session_id: ev.id.clone(),
+                    label: ev.label.clone(),
+                    record_id: event.record_id.clone(),
+                    event_id: event.event_id,
+                    level: event.level.as_str(),
+                    time: event.time.clone(),
+                    ts: event.ts,
+                    source: event.source.to_string(),
+                    channel: event.channel.to_string(),
+                    computer: event.computer.to_string(),
+                    task: event.task.to_string(),
+                    message: event.message.clone(),
+                    notable: event.notable,
+                }
+            })
+            .collect()
+    };
+
+    Json(MergedEventsOut {
+        total,
+        page,
+        per_page,
+        pages: total.div_ceil(per_page.max(1)),
+        events,
+        sessions,
+    })
+    .into_response()
+}
+
+/// Totals, level breakdown and one merged timeline for the whole case.
+async fn case_overview(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+    let prepared = case_evidence(&state, &manifest);
+    let datas: Vec<Arc<model::SessionData>> = prepared
+        .iter()
+        .filter_map(|(_, data, _)| data.clone())
+        .collect();
+
+    let mut total = 0usize;
+    let mut errors = 0u64;
+    let mut counts: [u64; 5] = [0; 5];
+    for data in &datas {
+        total += data.len();
+        errors += data.errors;
+        for (level, count) in &data.level_counts {
+            for (slot, name) in counts.iter_mut().zip([
+                "Critical",
+                "Error",
+                "Warning",
+                "Information",
+                "Verbose",
+            ]) {
+                if level == name {
+                    *slot += count;
+                }
+            }
+        }
+    }
+
+    let mut level_counts = serde_json::Map::new();
+    for (name, count) in [
+        "Critical",
+        "Error",
+        "Warning",
+        "Information",
+        "Verbose",
+    ]
+    .iter()
+    .zip(counts)
+    {
+        level_counts.insert((*name).to_string(), json!(count));
+    }
+
+    let sessions = prepared
+        .iter()
+        .map(|(ev, data, status)| CaseSessionCount {
+            id: ev.id.clone(),
+            label: ev.label.clone(),
+            status: status.clone(),
+            total: data.as_ref().map(|d| d.len()).unwrap_or(0),
+        })
+        .collect();
+
+    Json(CaseOverviewOut {
+        total,
+        errors,
+        level_counts,
+        timeline: merge_timelines(&datas),
+        sessions,
+    })
+    .into_response()
+}
+
+// ---------------------------------------------------------------------------
 // Notebook: annotations and saved searches
 // ---------------------------------------------------------------------------
 
@@ -1120,6 +1428,8 @@ fn build_app(
         )
         .route("/api/cases/{id}/open", post(open_case))
         .route("/api/cases/{id}/close", post(close_case))
+        .route("/api/cases/{id}/events", get(case_events))
+        .route("/api/cases/{id}/overview", get(case_overview))
         .route("/api/cases/{id}/evidence", post(add_evidence))
         .route(
             "/api/cases/{id}/evidence/{eid}",
@@ -1871,5 +2181,158 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Polls the case until every evidence is parsed (or failed). Parsing runs
+    /// on a blocking task, so the test has to wait for it like the UI does.
+    async fn wait_ready(app: Router, case_id: &str) -> serde_json::Value {
+        for _ in 0..300 {
+            let response = app
+                .clone()
+                .oneshot(request(
+                    "GET",
+                    &format!("/api/cases/{case_id}"),
+                    None,
+                    None,
+                ))
+                .await
+                .unwrap();
+            let body = body_json(response).await;
+            let settled = body["live"]
+                .as_array()
+                .map(|rows| {
+                    !rows.is_empty()
+                        && rows
+                            .iter()
+                            .all(|r| r["status"] == "ready" || r["status"] == "error")
+                })
+                .unwrap_or(false);
+            if settled {
+                return body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("case did not finish parsing");
+    }
+
+    #[tokio::test]
+    async fn merged_events_and_overview_span_every_ready_evidence() {
+        let evidence_dir = temp_dir("evidence");
+        let first = evidence_dir.join("DC01.evtx");
+        let second = evidence_dir.join("SRV01.evtx");
+        std::fs::copy(
+            fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"),
+            &first,
+        )
+        .unwrap();
+        std::fs::copy(fixture("DE_RDP_Tunneling_4624.evtx"), &second).unwrap();
+
+        let env = env_with(&[&evidence_dir], case::Quotas::default(), false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &first.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/evidence"),
+                json!({ "path": second.display().to_string(), "label": "SRV01" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let app = test_app(env.state.clone());
+        let readiness = wait_ready(app, &case_id).await;
+        assert_eq!(readiness["live"].as_array().unwrap().len(), 2);
+        assert!(readiness["live"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "ready"));
+
+        // One page of merged rows, oldest first, each naming its evidence.
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request(
+                "GET",
+                &format!("/api/cases/{case_id}/events?per_page=5"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(body["events"].as_array().unwrap().len(), 5);
+        let rows = body["events"].as_array().unwrap();
+        assert!(rows[0]["session_id"].is_string());
+        assert!(!rows[0]["label"].as_str().unwrap().is_empty());
+        for pair in rows.windows(2) {
+            let a = pair[0]["ts"].as_i64();
+            let b = pair[1]["ts"].as_i64();
+            if let (Some(a), Some(b)) = (a, b) {
+                assert!(a <= b, "merged order must be chronological");
+            }
+        }
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request(
+                "GET",
+                &format!("/api/cases/{case_id}/overview"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let overview = body_json(response).await;
+        let total = overview["total"].as_u64().unwrap();
+        assert!(total > 0);
+        assert!(!overview["timeline"]["buckets"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let levels: u64 = overview["level_counts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_u64().unwrap())
+            .sum();
+        assert_eq!(levels, total);
+        assert_eq!(overview["sessions"].as_array().unwrap().len(), 2);
+
+        std::fs::remove_dir_all(&evidence_dir).unwrap();
+    }
+
+    /// A case with no parsed evidence still answers 200 with empty data, so the
+    /// UI can show the status instead of an error page.
+    #[tokio::test]
+    async fn merged_reads_are_empty_while_nothing_is_ready() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("DE_RDP_Tunneling_4624.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request(
+                "GET",
+                &format!("/api/cases/{case_id}/overview"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let overview = body_json(response).await;
+        assert_eq!(overview["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(overview["total"], 0);
     }
 }

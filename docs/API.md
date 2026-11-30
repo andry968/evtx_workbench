@@ -24,6 +24,8 @@ never copies, writes or deletes those files.
 | `POST` | `/api/cases/<case_id>/close` | Drop sessions; the manifest stays |
 | `POST` | `/api/cases/<case_id>/evidence` | Add evidence by `path` |
 | `DELETE` | `/api/cases/<case_id>/evidence/<eid>` | Remove the reference + session |
+| `GET` | `/api/cases/<case_id>/events` | Events merged across every ready evidence, each row labelled |
+| `GET` | `/api/cases/<case_id>/overview` | Merged totals, level counts and one timeline |
 | `PUT` | `/api/cases/<case_id>/annotations` | Star / tag / note one record |
 | `PUT` | `/api/cases/<case_id>/saved-searches` | Save a named filter |
 | `DELETE` | `/api/cases/<case_id>/saved-searches/<name>` | Delete a saved search |
@@ -96,6 +98,63 @@ this explicitly:
 
 All case writes apply the same `Origin` rule as `/mcp`: a foreign browser origin
 gets `403`, requests without `Origin` (curl) pass.
+
+## Merged case reads
+
+`/api/cases/<case_id>/events` takes the same parameters as `/events` plus the
+evidence filters, and returns rows from **every** parsed evidence of the case,
+oldest first unless `sort`/`dir` say otherwise. Each row carries its own
+`session_id` and evidence `label`, so a row can always be traced back to the
+manifest entry it came from:
+
+```json
+{
+  "total": 22,
+  "page": 1,
+  "per_page": 2,
+  "pages": 11,
+  "events": [
+    {
+      "session_id": "…evidence id…",
+      "label": "SRV01",
+      "record_id": "5278",
+      "event_id": 4624,
+      "level": "Information",
+      "time": "2019-02-13 15:14:52",
+      "ts": 1550070892,
+      "source": "Microsoft-Windows-Security-Auditing",
+      "channel": "Security",
+      "computer": "PC02.example.corp",
+      "task": "12544",
+      "message": "…",
+      "notable": true
+    }
+  ],
+  "sessions": [
+    { "id": "…", "label": "DC01", "status": "ready", "total": 3 },
+    { "id": "…", "label": "SRV01", "status": "ready", "total": 19 }
+  ]
+}
+```
+
+`sessions[].total` is the number of events in that evidence matching the same
+filters, whether or not its rows fit on the page. Evidence that is not parsed
+yet reports `parsing` (or `tampered` / `missing` / `untrusted_path`) and matches
+nothing; the request is still `200`, so the UI can show the status.
+
+`/api/cases/<case_id>/overview` returns `total`, `errors`, `level_counts`, a
+single merged `timeline` (bucket chosen to stay near 120 columns) and the same
+`sessions` array:
+
+```json
+{
+  "total": 22,
+  "errors": 0,
+  "level_counts": { "Critical": 0, "Error": 0, "Warning": 0, "Information": 22, "Verbose": 0 },
+  "timeline": { "bucket": 413222, "start": 1550070892, "end": 1599657507, "buckets": [ … ] },
+  "sessions": [ … ]
+}
+```
 
 ## Status
 
