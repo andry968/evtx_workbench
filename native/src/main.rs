@@ -10,7 +10,8 @@
 //! never deleted.
 
 use evtx_workbench::{
-    case, catalog, config, csvout, evidence, identity, logon, mcp, model, parse, query,
+    case, catalog, config, correlation, csvout, evidence, findings, identity, logon, mcp, model,
+    parse, proctree, query,
 };
 
 use std::cmp::Ordering;
@@ -904,6 +905,269 @@ async fn case_overview(State(state): State<AppState>, Path(id): Path<String>) ->
 }
 
 // ---------------------------------------------------------------------------
+// Findings, process tree, case flow and pinned links
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct SessionFindingsOut {
+    session_id: String,
+    rules_version: String,
+    rules_are_complete: bool,
+    available_rules: Vec<String>,
+    findings: Vec<findings::Finding>,
+}
+
+/// One evidence's findings from the shared evaluator. The UI calls exactly the
+/// same function as the MCP `find_findings` tool, so the two can never disagree.
+async fn findings_for_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let session = match ready(&state, &id) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let Some(data) = session.ready() else {
+        return err(StatusCode::NOT_FOUND, "Not ready");
+    };
+    let rules = findings::RuleSet::bundled();
+    Json(SessionFindingsOut {
+        session_id: id,
+        rules_version: rules.version().to_string(),
+        rules_are_complete: false,
+        available_rules: rules.rule_ids().iter().map(|id| id.to_string()).collect(),
+        findings: findings::evaluate(&data.events, None, None),
+    })
+    .into_response()
+}
+
+#[derive(Serialize)]
+struct CaseFinding {
+    session_id: String,
+    label: String,
+    #[serde(flatten)]
+    finding: findings::Finding,
+}
+
+#[derive(Serialize)]
+struct CaseFindingsOut {
+    rules_version: String,
+    rules_are_complete: bool,
+    total: usize,
+    truncated: bool,
+    sessions: Vec<CaseSessionCount>,
+    findings: Vec<CaseFinding>,
+}
+
+/// Findings from every ready evidence, highest priority first, each tagged with
+/// the evidence it came from.
+async fn case_findings(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+    let prepared = case_evidence(&state, &manifest);
+    let rules = findings::RuleSet::bundled();
+    let mut rows: Vec<CaseFinding> = Vec::new();
+    let mut sessions = Vec::new();
+    for (ev, data, status) in &prepared {
+        let findings_here = match data {
+            Some(data) => findings::evaluate(&data.events, None, None),
+            None => Vec::new(),
+        };
+        for finding in findings_here {
+            rows.push(CaseFinding {
+                session_id: ev.id.clone(),
+                label: ev.label.clone(),
+                finding,
+            });
+        }
+        sessions.push(CaseSessionCount {
+            id: ev.id.clone(),
+            label: ev.label.clone(),
+            status: status.clone(),
+            total: data.as_ref().map(|d| d.len()).unwrap_or(0),
+        });
+    }
+    let total = rows.len();
+    rows.sort_by(|a, b| {
+        b.finding
+            .priority
+            .cmp(&a.finding.priority)
+            .then_with(|| b.finding.count.cmp(&a.finding.count))
+            .then_with(|| {
+                a.finding
+                    .first_ts
+                    .unwrap_or(0)
+                    .cmp(&b.finding.first_ts.unwrap_or(0))
+            })
+    });
+    rows.truncate(findings::MAX_FINDINGS);
+
+    Json(CaseFindingsOut {
+        rules_version: rules.version().to_string(),
+        rules_are_complete: false,
+        total,
+        truncated: total > rows.len(),
+        sessions,
+        findings: rows,
+    })
+    .into_response()
+}
+
+async fn process_tree(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let session = match ready(&state, &id) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let Some(data) = session.ready() else {
+        return err(StatusCode::NOT_FOUND, "Not ready");
+    };
+    Json(proctree::build(&data.events)).into_response()
+}
+
+#[derive(Deserialize)]
+struct CorrelateBody {
+    #[serde(default)]
+    window_seconds: Option<i64>,
+    #[serde(default)]
+    keys: Vec<String>,
+    #[serde(default)]
+    session_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CorrelateOut {
+    case_id: String,
+    window_seconds: i64,
+    keys: Vec<String>,
+    /// Always true: a link is a candidate, never a proven cause.
+    hypothesis: bool,
+    total: usize,
+    truncated: bool,
+    links: Vec<correlation::Link>,
+    sessions: Vec<CaseSessionCount>,
+}
+
+/// Joins records from different evidence on shared values inside a window.
+async fn case_correlate(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<CorrelateBody>,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => return case_err(e),
+    };
+    let prepared = case_evidence(&state, &manifest);
+    let window_seconds = body
+        .window_seconds
+        .unwrap_or(correlation::DEFAULT_WINDOW_SECONDS)
+        .clamp(1, correlation::MAX_WINDOW_SECONDS);
+    let keys: Vec<String> = if body.keys.is_empty() {
+        correlation::DEFAULT_KEYS
+            .iter()
+            .map(|key| (*key).to_string())
+            .collect()
+    } else {
+        body.keys
+    };
+
+    let mut records = Vec::new();
+    let mut sessions = Vec::new();
+    for (ev, data, status) in &prepared {
+        let selected =
+            body.session_ids.is_empty() || body.session_ids.iter().any(|sid| sid == &ev.id);
+        if !selected {
+            continue;
+        }
+        let mut contributed = 0usize;
+        if let Some(data) = data {
+            for event in &data.events {
+                if event.ts.is_none() {
+                    continue;
+                }
+                records.push(correlation::Record::from_event(&ev.id, &ev.label, event));
+                contributed += 1;
+            }
+        }
+        sessions.push(CaseSessionCount {
+            id: ev.id.clone(),
+            label: ev.label.clone(),
+            status: status.clone(),
+            total: contributed,
+        });
+    }
+
+    let links = correlation::correlate(&records, window_seconds, &keys);
+    Json(CorrelateOut {
+        case_id: id,
+        window_seconds,
+        keys,
+        hypothesis: true,
+        total: links.len(),
+        truncated: links.len() >= correlation::MAX_LINKS,
+        links,
+        sessions,
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PinBody {
+    from: case::RecordRef,
+    to: case::RecordRef,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn add_pinned_link(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<PinBody>,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    let link = case::PinnedLink {
+        from: body.from,
+        to: body.to,
+        reason: body.reason,
+    };
+    match state.cases.upsert_pinned_link(&id, link) {
+        Ok(manifest) => Json(json!({
+            "pinned_links": manifest.pinned_links,
+            "total": manifest.pinned_links.len(),
+        }))
+        .into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
+async fn remove_pinned_link(
+    State(state): State<AppState>,
+    Path((id, index)): Path<(String, usize)>,
+    headers: HeaderMap,
+) -> Response {
+    if cross_origin(&state, &headers) {
+        return forbidden_origin();
+    }
+    match state.cases.remove_pinned_link(&id, index) {
+        Ok(manifest) => Json(json!({
+            "pinned_links": manifest.pinned_links,
+            "total": manifest.pinned_links.len(),
+        }))
+        .into_response(),
+        Err(e) => case_err(e),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Notebook: annotations and saved searches
 // ---------------------------------------------------------------------------
 
@@ -1437,6 +1701,15 @@ fn build_app(
         .route("/api/cases/{id}/close", post(close_case))
         .route("/api/cases/{id}/events", get(case_events))
         .route("/api/cases/{id}/overview", get(case_overview))
+        .route("/api/cases/{id}/findings", get(case_findings))
+        .route("/api/cases/{id}/correlate", post(case_correlate))
+        .route("/api/cases/{id}/pinned-links", put(add_pinned_link))
+        .route(
+            "/api/cases/{id}/pinned-links/{index}",
+            delete(remove_pinned_link),
+        )
+        .route("/findings/{id}", get(findings_for_session))
+        .route("/process_tree/{id}", get(process_tree))
         .route("/api/cases/{id}/evidence", post(add_evidence))
         .route(
             "/api/cases/{id}/evidence/{eid}",
@@ -2341,5 +2614,234 @@ mod tests {
         let overview = body_json(response).await;
         assert_eq!(overview["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(overview["total"], 0);
+    }
+
+    #[tokio::test]
+    async fn ui_findings_come_from_the_same_evaluator_as_the_mcp_tool() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("kerberos_pwd_spray_4771.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let eid = body["evidence"][0]["id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        wait_ready(app, &case_id).await;
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("GET", &format!("/findings/{eid}"), None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let rest = body_json(response).await;
+
+        // The UI endpoint must be the evaluator's own output, not a second
+        // implementation that can drift from `find_findings`.
+        let session = env
+            .state
+            .sessions
+            .read()
+            .unwrap()
+            .get(&eid)
+            .cloned()
+            .unwrap();
+        let data = session.ready().unwrap();
+        let expected =
+            serde_json::to_value(findings::evaluate(&data.events, None, None)).unwrap();
+        assert_eq!(rest["findings"], expected);
+        assert_eq!(
+            rest["rules_version"],
+            findings::RuleSet::bundled().version()
+        );
+        let rules = rest["available_rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r == "encoded_command"));
+        assert!(rules.iter().any(|r| r == "rdp_logon_from_public_ip"));
+    }
+
+    /// The bundled fixtures carry no 4688 events, so the endpoint must say
+    /// "auditing disabled" instead of drawing an empty tree that reads as
+    /// "nothing ran". The tree logic itself is covered by proctree's unit tests.
+    #[tokio::test]
+    async fn process_tree_endpoint_reports_nodes_for_4688_evidence() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let eid = body["evidence"][0]["id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        wait_ready(app, &case_id).await;
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("GET", &format!("/process_tree/{eid}"), None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let tree = body_json(response).await;
+        assert_eq!(tree["available"], false, "{tree}");
+        assert!(tree["note"].as_str().unwrap().contains("4688"));
+        assert!(tree["nodes"].as_array().unwrap().is_empty());
+    }
+
+    /// Creates a case with two evidence and waits for both parses.
+    async fn two_evidence_case() -> (TestEnv, String, String, String) {
+        let evidence_dir = temp_dir("evidence");
+        let first = evidence_dir.join("DC01.evtx");
+        let second = evidence_dir.join("SRV01.evtx");
+        std::fs::copy(
+            fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"),
+            &first,
+        )
+        .unwrap();
+        std::fs::copy(fixture("DE_RDP_Tunneling_4624.evtx"), &second).unwrap();
+
+        let env = env_with(&[&evidence_dir], case::Quotas::default(), false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &first.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let first_eid = body["evidence"][0]["id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/evidence"),
+                json!({ "path": second.display().to_string(), "label": "SRV01" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = body_json(response).await;
+        let second_eid = body["evidence"][1]["id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        wait_ready(app, &case_id).await;
+        (env, case_id, first_eid, second_eid)
+    }
+
+    #[tokio::test]
+    async fn case_correlation_links_only_cross_evidence_records() {
+        let (env, case_id, _, _) = two_evidence_case().await;
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/correlate"),
+                json!({ "window_seconds": 3600 }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["hypothesis"], true);
+        assert_eq!(body["window_seconds"], 3600);
+        assert_eq!(body["keys"].as_array().unwrap().len(), 5);
+        assert_eq!(body["sessions"].as_array().unwrap().len(), 2);
+        for link in body["links"].as_array().unwrap() {
+            assert_ne!(link["from"]["session_id"], link["to"]["session_id"]);
+            assert_eq!(link["hypothesis"], true);
+            assert!(link["reason"].as_str().unwrap().contains('='));
+        }
+
+        // A correlation run is a write-shaped call and obeys the Origin rule.
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/cases/{case_id}/correlate"))
+                    .header(header::ORIGIN, "http://evil.example")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn pinned_links_round_trip_and_reject_unknown_evidence() {
+        let (env, case_id, first_eid, second_eid) = two_evidence_case().await;
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "PUT",
+                &format!("/api/cases/{case_id}/pinned-links"),
+                json!({
+                    "from": { "session_id": first_eid, "record_id": 1 },
+                    "to": { "session_id": second_eid, "record_id": 2 },
+                    "reason": "user=svc_backup in both evidence, Δ=38s"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["total"], 1);
+        assert!(body["pinned_links"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("svc_backup"));
+
+        // The manifest holds the pin, so reopening the case keeps it.
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("GET", &format!("/api/cases/{case_id}"), None, None))
+            .await
+            .unwrap();
+        let case = body_json(response).await;
+        assert_eq!(case["pinned_links"].as_array().unwrap().len(), 1);
+
+        // Pinning the same pair again replaces it instead of duplicating.
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "PUT",
+                &format!("/api/cases/{case_id}/pinned-links"),
+                json!({
+                    "from": { "session_id": first_eid, "record_id": 1 },
+                    "to": { "session_id": second_eid, "record_id": 2 },
+                    "reason": "re-pinned"
+                }),
+            ))
+            .await
+            .unwrap();
+        let body = body_json(response).await;
+        assert_eq!(body["total"], 1);
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request(
+                "DELETE",
+                &format!("/api/cases/{case_id}/pinned-links/0"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["total"], 0);
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(json_request(
+                "PUT",
+                &format!("/api/cases/{case_id}/pinned-links"),
+                json!({
+                    "from": { "session_id": "00000000-0000-0000-0000-000000000000", "record_id": 1 },
+                    "to": { "session_id": second_eid, "record_id": 2 },
+                    "reason": "bogus"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

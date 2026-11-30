@@ -156,6 +156,117 @@ single merged `timeline` (bucket chosen to stay near 120 columns) and the same
 }
 ```
 
+## Findings, process tree and case flow
+
+`GET /findings/<session_id>` returns the shared rule engine's output — the exact
+object the MCP `find_findings` tool uses, so the UI cannot drift from what an
+agent sees:
+
+```json
+{
+  "session_id": "…",
+  "rules_version": "2026-11.1",
+  "rules_are_complete": false,
+  "available_rules": ["audit_log_cleared", "encoded_command", "…"],
+  "findings": [
+    {
+      "rule_id": "audit_log_cleared",
+      "title": "Audit log cleared",
+      "priority": "critical",
+      "summary": "1 matching event for rule audit_log_cleared at 2020-07-22 20:29:27 UTC",
+      "rationale": "Someone cleared an event log. Everything just before this record is the interesting part.",
+      "mitre": ["T1070.001"],
+      "count": 1,
+      "first_ts": 1595454567,
+      "last_ts": 1595454567,
+      "evidence": [137222],
+      "evidence_truncated": false
+    }
+  ]
+}
+```
+
+`rules_are_complete` is always `false`: the rules are a starting point, and the
+payload says so instead of leaving it to UI copy.
+
+`GET /api/cases/<case_id>/findings` runs the same evaluator on every ready
+evidence, tags each row with `session_id` + `label`, sorts by priority then
+count, and caps at 100 with `total` / `truncated`:
+
+```json
+{
+  "rules_version": "2026-11.1",
+  "rules_are_complete": false,
+  "total": 1,
+  "truncated": false,
+  "sessions": [ … ],
+  "findings": [ { "session_id": "…", "label": "DC01", "rule_id": "audit_log_cleared", … } ]
+}
+```
+
+`GET /process_tree/<session_id>` builds a 4688/4689 tree. `available: false`
+means the log has no 4688 events, and `note` says process auditing may be off —
+an empty tree is never presented as "nothing ran". A parent that is absent, or
+whose PID was reused (the process using it started after the child), becomes an
+`orphan` with a `parent_note`; it is not guessed. Nodes cap at 500 and
+`truncated` reports it.
+
+`POST /api/cases/<case_id>/correlate` joins records from **different** evidence
+on shared values. Body, all optional:
+
+```json
+{
+  "window_seconds": 300,
+  "keys": ["user", "ip", "computer", "logon_id", "process"],
+  "session_ids": ["…"]
+}
+```
+
+`window_seconds` is clamped to `1…86400`; `keys` defaults to those five. Every
+link carries its `key`, `delta_seconds` and `"hypothesis": true`. This is a
+join, not inference: the response never claims one record caused another.
+Same-evidence pairs are skipped by design and the result caps at 200 links.
+
+```json
+{
+  "case_id": "…",
+  "window_seconds": 300,
+  "keys": ["user", "ip", "computer", "logon_id", "process"],
+  "hypothesis": true,
+  "total": 14,
+  "truncated": false,
+  "links": [
+    {
+      "from": { "session_id": "…", "label": "WKS01", "record_id": "137222", "ts": 1599657503, "time": "…", "event_id": 4625, "computer": "…", "user": "IEUser", "ip": "…" },
+      "to": { "session_id": "…", "label": "WKS01-copy", "record_id": "137222", … },
+      "key": { "name": "user", "value": "IEUser" },
+      "delta_seconds": 0,
+      "reason": "user=IEUser in both evidence, Δ=0s",
+      "hypothesis": true
+    }
+  ],
+  "sessions": [ … ]
+}
+```
+
+Pins live in the case manifest and survive restarts:
+
+```bash
+curl -X PUT http://127.0.0.1:5001/api/cases/<id>/pinned-links \
+  -H 'Content-Type: application/json' \
+  -d '{"from":{"session_id":"…","record_id":137222},
+       "to":{"session_id":"…","record_id":137222},
+       "reason":"user=IEUser in both evidence, Δ=0s"}'
+
+curl -X DELETE http://127.0.0.1:5001/api/cases/<id>/pinned-links/0
+```
+
+Both return `{ "pinned_links": [ … ], "total": 1 }`. A reference to evidence
+that is not in the case is `404`; a blank reason becomes `pinned by analyst`;
+pinning the same `from`/`to` pair again replaces its reason instead of
+duplicating it. `correlate` and the pin writes obey the same `Origin` rule as
+every other case write.
+
 ## Status
 
 ```json

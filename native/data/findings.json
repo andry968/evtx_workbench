@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "rules_version": "2026-11",
+  "rules_version": "2026-11.1",
   "notes": "Rules are deliberately simple and explainable: they group matching events and report the window and the record ids. They are hints for triage, not a verdict.",
   "rules": [
     {
@@ -146,6 +146,60 @@
       "min_count": 1,
       "mitre": ["T1099"],
       "rationale": "Time tampering breaks correlation and invalidates Kerberos tickets; compare the old and new time in the record."
+    },
+    {
+      "id": "rdp_logon_from_public_ip",
+      "title": "RDP logon from a public IP",
+      "priority": "high",
+      "event_ids": [4624],
+      "conditions": [
+        { "field": "LogonType", "op": "equals", "value": "10" },
+        { "field": "IpAddress", "op": "ip_public" }
+      ],
+      "group_by": ["TargetUserName", "IpAddress"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1133", "T1021.001"],
+      "rationale": "Type 10 is RemoteInteractive. A public source address means the desktop accepted a logon from outside the LAN/VPN, which is internet exposure, not a helpdesk session."
+    },
+    {
+      "id": "rdp_failure_from_public_ip",
+      "title": "RDP failure from a public IP",
+      "priority": "medium",
+      "event_ids": [4625],
+      "conditions": [
+        { "field": "LogonType", "op": "equals", "value": "10" },
+        { "field": "IpAddress", "op": "ip_public" }
+      ],
+      "group_by": ["TargetUserName", "IpAddress"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1110", "T1021.001"],
+      "rationale": "A failed RDP attempt from the internet is someone at the door. One is a scan; several from the same address is a guess."
+    },
+    {
+      "id": "encoded_command",
+      "title": "Process launched with an encoded command",
+      "priority": "high",
+      "event_ids": [4688],
+      "conditions": [{ "field": "CommandLine", "op": "contains", "value": "-enc" }],
+      "group_by": ["SubjectUserName", "NewProcessName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1027", "T1059.001"],
+      "rationale": "A base64 command line hides intent from whoever reads the log. 4688 only carries the command line when command-line auditing is enabled, so its absence here proves nothing."
+    },
+    {
+      "id": "audit_tamper",
+      "title": "Event log service stopped",
+      "priority": "critical",
+      "event_ids": [1100],
+      "conditions": [],
+      "group_by": ["SubjectUserName"],
+      "window_seconds": 0,
+      "min_count": 1,
+      "mitre": ["T1562.002"],
+      "rationale": "Stopping the event log service blinds the host. What follows is missing from the log, not clean; treat the gap as part of the incident."
     }
   ]
 }

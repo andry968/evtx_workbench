@@ -41,12 +41,22 @@ pub struct Overrides {
 pub enum ConditionOp {
     /// The field exists and is neither empty nor `-`.
     ExistsNonempty,
+    /// Case-insensitive, whitespace-trimmed equality with `value`.
+    Equals,
+    /// Case-insensitive substring match against `value`.
+    Contains,
+    /// The field parses as an IP address from the internet (not private,
+    /// loopback, link-local, unspecified or CGNAT).
+    IpPublic,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Condition {
     pub field: String,
     pub op: ConditionOp,
+    /// Compared against for `equals` / `contains`; ignored by the other ops.
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -300,12 +310,63 @@ pub fn evaluate_with(
 }
 
 fn conditions_ok(event: &Event, conditions: &[Condition]) -> bool {
-    conditions.iter().all(|condition| {
-        let value = field_value(event, &condition.field);
-        match condition.op {
-            ConditionOp::ExistsNonempty => !value.is_empty() && value != "-",
-        }
-    })
+    conditions
+        .iter()
+        .all(|condition| condition_ok_value(&field_value(event, &condition.field), condition))
+}
+
+/// One condition against one field value. Public so the ops can be unit-tested
+/// without building a whole `Event`.
+pub fn condition_ok_value(value: &str, condition: &Condition) -> bool {
+    let wanted = condition.value.as_deref().unwrap_or("");
+    match condition.op {
+        ConditionOp::ExistsNonempty => !value.trim().is_empty() && value != "-",
+        ConditionOp::Equals => value.trim().eq_ignore_ascii_case(wanted.trim()),
+        ConditionOp::Contains => !wanted.is_empty()
+            && value.to_lowercase().contains(&wanted.to_lowercase()),
+        ConditionOp::IpPublic => is_public_ip(value),
+    }
+}
+
+/// True when `value` is an IP literal that is not private, loopback,
+/// link-local, unspecified, multicast or CGNAT — i.e. an address public enough
+/// that reaching the host from it means exposure to a network we don't own.
+/// Anything unparsable is not public, so a rule never fires on a hostname.
+pub fn is_public_ip(value: &str) -> bool {
+    let trimmed = value.trim().trim_matches(['[', ']', ':']);
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => public_v4(&v4),
+        Ok(std::net::IpAddr::V6(v6)) => public_v6(&v6),
+        Err(_) => false,
+    }
+}
+
+fn public_v4(ip: &std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64/10 CGNAT
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 IETF
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking
+        || o[0] >= 240) // reserved
+}
+
+fn public_v6(ip: &std::net::Ipv6Addr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    let s = ip.segments();
+    if s[0] & 0xfe00 == 0xfc00 || s[0] & 0xffc0 == 0xfe80 {
+        return false;
+    }
+    match ip.to_ipv4_mapped() {
+        Some(v4) => public_v4(&v4),
+        None => true,
+    }
 }
 
 fn field_value(event: &Event, field: &str) -> String {
@@ -407,6 +468,58 @@ mod tests {
             assert!(!rule.event_ids.is_empty());
             assert!(!rule.priority.as_str().is_empty());
         }
+    }
+
+    #[test]
+    fn public_ip_detection_excludes_local_ranges() {
+        for public in ["8.8.8.8", "1.1.1.1", "203.0.113.7", "2606:4700::1111"] {
+            assert!(is_public_ip(public), "{public} should count as public");
+        }
+        for local in [
+            "10.0.0.5",
+            "172.16.4.9",
+            "192.168.1.20",
+            "127.0.0.1",
+            "169.254.10.1",
+            "0.0.0.0",
+            "100.64.1.1",
+            "::1",
+            "::ffff:10.0.0.1",
+            "fe80::1",
+            "fd00::1",
+            "-",
+            "HOST01",
+            "",
+        ] {
+            assert!(!is_public_ip(local), "{local} should not count as public");
+        }
+    }
+
+    #[test]
+    fn equals_contains_and_public_ip_ops_behave() {
+        let equals = Condition {
+            field: "LogonType".to_string(),
+            op: ConditionOp::Equals,
+            value: Some("10".to_string()),
+        };
+        assert!(condition_ok_value(" 10 ", &equals));
+        assert!(!condition_ok_value("3", &equals));
+
+        let contains = Condition {
+            field: "CommandLine".to_string(),
+            op: ConditionOp::Contains,
+            value: Some("-enc".to_string()),
+        };
+        assert!(condition_ok_value("powershell.exe -EncodedCommand AAAA", &contains));
+        assert!(!condition_ok_value("powershell.exe -File x.ps1", &contains));
+
+        let public = Condition {
+            field: "IpAddress".to_string(),
+            op: ConditionOp::IpPublic,
+            value: None,
+        };
+        assert!(condition_ok_value("203.0.113.9", &public));
+        assert!(!condition_ok_value("10.1.2.3", &public));
     }
 
     #[test]

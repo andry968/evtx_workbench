@@ -780,6 +780,60 @@ impl CaseStore {
         Ok(manifest)
     }
 
+    /// Keeps one correlation link in the case notebook. Pinning the same pair
+    /// again replaces its reason instead of adding a duplicate row.
+    pub fn upsert_pinned_link(
+        &self,
+        id: &str,
+        mut link: PinnedLink,
+    ) -> Result<CaseManifest, CaseError> {
+        let _guard = self.lock();
+        let mut manifest = self.load(id)?;
+        for reference in [&link.from, &link.to] {
+            if manifest.evidence(&reference.session_id).is_none() {
+                return Err(CaseError::NotFound(format!(
+                    "evidence {} is not in this case",
+                    reference.session_id
+                )));
+            }
+            if reference.record_id == 0 {
+                return Err(CaseError::Invalid("record_id must be positive".to_string()));
+            }
+        }
+        link.reason = clip(&sanitize::clean(&link.reason), 500);
+        if link.reason.trim().is_empty() {
+            link.reason = "pinned by analyst".to_string();
+        }
+        manifest
+            .pinned_links
+            .retain(|existing| !(existing.from == link.from && existing.to == link.to));
+        if manifest.pinned_links.len() >= MAX_PINNED_LINKS {
+            return Err(CaseError::Quota {
+                limit: "max_pinned_links",
+                detail: format!(
+                    "{MAX_PINNED_LINKS} pins already stored in this case"
+                ),
+            });
+        }
+        manifest.pinned_links.push(link);
+        manifest.touch();
+        self.save_locked(&manifest)?;
+        Ok(manifest)
+    }
+
+    /// Removes one pinned link by its position in the manifest.
+    pub fn remove_pinned_link(&self, id: &str, index: usize) -> Result<CaseManifest, CaseError> {
+        let _guard = self.lock();
+        let mut manifest = self.load(id)?;
+        if index >= manifest.pinned_links.len() {
+            return Err(CaseError::NotFound(format!("pinned link {index}")));
+        }
+        manifest.pinned_links.remove(index);
+        manifest.touch();
+        self.save_locked(&manifest)?;
+        Ok(manifest)
+    }
+
     /// Applies a partial update: title, timezone, ui state and evidence labels.
     pub fn update(&self, id: &str, patch: CasePatch) -> Result<CaseManifest, CaseError> {
         let _guard = self.lock();

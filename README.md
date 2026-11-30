@@ -12,10 +12,11 @@ Python, no desktop app — one Rust binary serves the API and a small static UI.
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
 the original XML, and **hand the same session to a local AI agent over MCP**.
 
-> **Status (M2):** forked from `evtx_viewer` at tag `v0.1.0` with an isolated
+> **Status (M3):** forked from `evtx_viewer` at tag `v0.1.0` with an isolated
 > identity (binary, config, port, MCP key). Path-only cases, the Welcome/case
-> manager and a multi-evidence workspace are implemented. Findings UI, process
-> tree and case correlation are planned, not implemented yet.
+> manager, a multi-evidence workspace, a Findings view, a 4688/4689 process tree
+> and cross-evidence case correlation with pins are implemented. MCP case tools
+> and exports are planned for M4.
 
 ---
 
@@ -45,6 +46,14 @@ Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting
   each row names the evidence it came from.
 - **Notebook that survives refresh** — star a record, add tags and a note, save a
   search; all of it lives in `case.json`.
+- **Findings, not a verdict** — rule cards show priority, ATT&CK id, rationale
+  and the record ids behind them, from the same evaluator the MCP agent uses.
+- **Case flow across evidence** — join records from different files on user, IP,
+  host, logon id or process inside a window; every row is labelled a hypothesis
+  and can be pinned to the case with its reason.
+- **Process tree from 4688/4689** — parents attach by PID *and* start time, so a
+  reused PID does not invent a relationship; missing parents are shown as
+  orphans, and a log with process auditing off says so instead of looking empty.
 - **Triage at a glance** — summary strip, severity rails, and a `NOTABLE` badge
   driven by one embedded event-ID catalog (no second hardcoded list).
 - **Timeline brush** — drag across the histogram to filter; the range survives
@@ -115,13 +124,24 @@ directory by default, or whatever `EVTXWB_EVIDENCE_ROOTS` (colon-separated) /
 4. **Narrow** — brush the timeline, type a query, or use the sidebar filters.
    With **All evidence** on, filters run across every evidence at once.
 5. **Inspect** — click a row for EventData, the original XML, and pivot buttons.
-6. **Write it down** — star the record, add a note and tags, save the search.
-7. **Export** — CSV of the whole filtered result set (per evidence).
-8. **Close case** — returns to Welcome; the case and its evidence stay on disk.
+6. **Read the findings** — the **Findings** view runs the shared rule engine on
+   the active evidence, or on all of them with **All evidence**; clicking a card
+   opens the record it cites.
+7. **Follow the case flow** — **Case flow** joins records across evidence on a
+   shared value inside a chosen window, names the value and gap, and calls each
+   row a hypothesis. **Pin** keeps a link in `case.json`; the pin opens the
+   target record and survives a reload.
+8. **Check the process tree** — **Process tree** builds parenting from 4688/4689
+   for the active evidence, flagging orphans and saying plainly when auditing
+   was off.
+9. **Write it down** — star the record, add a note and tags, save the search.
+10. **Export** — CSV of the whole filtered result set (per evidence).
+11. **Close case** — returns to Welcome; the case and its evidence stay on disk.
 
 Shortcuts: `Alt+←/→` or `Alt+1…9` switch evidence, `Alt+A` toggles All evidence,
 `Alt+Z` switches UTC/local timestamps, `Alt+T` light/dark, `Alt+W` closes the
-case.
+case. Views: `Alt+E` events, `Alt+F` findings, `Alt+G` case flow, `Alt+P` process
+tree, with `Alt+J` / `Alt+K` moving through the finding cards.
 
 ---
 
@@ -216,8 +236,13 @@ and is used with attribution under its terms of use.
 - **Deleting a case keeps the evidence.** Only the case directory is removed;
   the `.evtx` files at the referenced paths are never touched.
 - **No MCP progress notifications** (rmcp 3.12 limitation); calls stay short instead.
-- **Findings, process tree and case correlation are not in the UI yet** — the
-  findings rules are available to agents today; the UI gets them in M3.
+- **Findings are a starting point, not a verdict.** The rule set only looks at
+  the event IDs it names and says `rules_are_complete: false` in the payload; a
+  quiet Findings view is not a clean bill of health.
+- **Case flow is a join, not causation.** Links are labelled hypotheses: they
+  say two records share a value inside a window, never that one caused the other.
+- **The process tree needs 4688 auditing.** With process-creation auditing off,
+  the view says so instead of drawing an empty tree, and nodes cap at 500.
 - **Resume is a click, not automatic.** After a browser reload the Welcome screen
   offers *Resume last case*; nothing is parsed until you click it.
 

@@ -8,6 +8,9 @@ const state = {
   annotations: {},
   savedSearches: [],
   viewAll: false,
+  view: "events",
+  findingIndex: -1,
+  pinnedLinks: [],
   selectedSessionId: null,
   selectedLabel: "",
   sessionId: null,
@@ -244,6 +247,8 @@ function enterWorkspace(body, options = {}) {
   renderRail();
   renderSavedSearches();
   renderStarredCount();
+  state.pinnedLinks = body.pinned_links || [];
+  setView("events");
 
   if (options.progress) {
     showProgress("Parsing evidence", "Waiting for the parser...");
@@ -444,6 +449,7 @@ function activateEvidence(id) {
     '<div style="color:var(--text-dim);font-size:12px;margin-top:8px;">Select an event to view details.</div>';
   renderEvidenceTabs();
   persistUiState();
+  if (state.view !== "events") refreshActiveView();
 
   if (state.viewAll) {
     loadOverview();
@@ -664,6 +670,7 @@ function setViewAll(on) {
     loadEvents();
   }
   renderEvidenceTabs();
+  if (state.view !== "events") refreshActiveView();
 }
 
 let uiStateTimer = null;
@@ -2788,8 +2795,399 @@ document.addEventListener("keydown", (e) => {
   } else if (key.toLowerCase() === "s") {
     e.preventDefault();
     toggleStar();
+  } else if (key.toLowerCase() === "f") {
+    setView("findings");
+  } else if (key.toLowerCase() === "g") {
+    setView("flow");
+  } else if (key.toLowerCase() === "p") {
+    setView("tree");
+  } else if (key.toLowerCase() === "e") {
+    setView("events");
+  } else if (key.toLowerCase() === "j") {
+    e.preventDefault();
+    cycleFinding(1);
+  } else if (key.toLowerCase() === "k") {
+    e.preventDefault();
+    cycleFinding(-1);
   }
 });
+
+// ===========================================================================
+// M3 VIEWS: findings, case flow (correlation + pins), process tree
+// ===========================================================================
+
+const EVENT_ONLY_IDS = [
+  "sidebar",
+  "toolbar",
+  "event-table-wrap",
+  "pagination",
+  "timeline-panel",
+  "range-bar",
+  "query-chips",
+  "detail-splitter",
+  "detail-panel",
+];
+
+function setView(view) {
+  state.view = view;
+  document
+    .querySelectorAll(".view-btn")
+    .forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  const events = view === "events";
+  EVENT_ONLY_IDS.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!events) {
+      el.style.display = "none";
+      return;
+    }
+    if (id === "timeline-panel") applyVolumeVisibility();
+    else if (id === "range-bar") syncRangeBar();
+    else if (id === "query-chips")
+      renderQueryChips(state.query ? state.query.chips : []);
+    else el.style.removeProperty("display");
+  });
+  ["findings", "flow", "tree"].forEach((name) => {
+    const panel = document.getElementById(name + "-view");
+    if (panel) panel.style.display = view === name ? "flex" : "none";
+  });
+  if (view === "findings") loadFindings();
+  if (view === "flow") {
+    loadFlow();
+    renderPinned();
+  }
+  if (view === "tree") loadTree();
+}
+
+function refreshActiveView() {
+  if (state.view === "findings") loadFindings();
+  if (state.view === "flow") {
+    loadFlow();
+    renderPinned();
+  }
+  if (state.view === "tree") loadTree();
+}
+
+function cycleFinding(step) {
+  if (state.view !== "findings") setView("findings");
+  const cards = [...document.querySelectorAll("#findings-list .finding-card")];
+  if (!cards.length) return;
+  state.findingIndex =
+    ((state.findingIndex ?? -1) + step + cards.length) % cards.length;
+  cards.forEach((card, i) =>
+    card.classList.toggle("current", i === state.findingIndex),
+  );
+  cards[state.findingIndex].scrollIntoView({ block: "nearest" });
+}
+
+// ---- Findings ------------------------------------------------------------
+
+async function loadFindings() {
+  if (!state.caseId) return;
+  const status = document.getElementById("findings-status");
+  const list = document.getElementById("findings-list");
+  const scope = document.getElementById("findings-scope");
+  document.getElementById("findings-scope").textContent = state.viewAll
+    ? "all evidence"
+    : labelOf(state.sessionId);
+  if (!state.viewAll && !state.sessionId) return;
+  status.textContent = "Loading…";
+  const url = state.viewAll
+    ? `/api/cases/${state.caseId}/findings`
+    : `/findings/${state.sessionId}`;
+  let response;
+  try {
+    response = await fetch(url, { cache: "no-store" });
+  } catch (e) {
+    status.textContent = "Server unreachable";
+    return;
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    status.textContent = body.error || "Evidence not parsed yet";
+    list.innerHTML = "";
+    document.getElementById("findings-count").textContent = "";
+    return;
+  }
+  const findings = body.findings || [];
+  document.getElementById("findings-count").textContent = findings.length
+    ? String(findings.length)
+    : "";
+  status.textContent = `${findings.length} finding${findings.length === 1 ? "" : "s"} · rules ${body.rules_version} · not exhaustive`;
+  list.innerHTML = "";
+  state.findingIndex = -1;
+  if (!findings.length) {
+    list.innerHTML =
+      '<div class="view-note">No rule fired for these records. That is not a clean bill of health — the rules only look at the event ids they name.</div>';
+    return;
+  }
+  findings.forEach((finding) => list.appendChild(findingCard(finding)));
+}
+
+function findingCard(finding) {
+  const card = document.createElement("div");
+  card.className = "finding-card prio-" + finding.priority;
+  const mitre = (finding.mitre || [])
+    .map((m) => `<span class="mitre">${escHtml(m)}</span>`)
+    .join("");
+  const label = finding.label
+    ? `<span class="ev-badge">${escHtml(finding.label)}</span>`
+    : "";
+  card.innerHTML = `
+<div class="finding-top">
+  <span class="prio prio-${escHtml(finding.priority)}">${escHtml(finding.priority)}</span>
+  <span class="finding-title">${escHtml(finding.title)}</span>
+  <span class="finding-rule">${escHtml(finding.rule_id)}</span>
+</div>
+<div class="finding-summary">${escHtml(finding.summary)}</div>
+<div class="finding-meta">
+  ${mitre}
+  ${label}
+  <span>${finding.evidence.length}${finding.evidence_truncated ? "+" : ""} record(s)</span>
+</div>
+<div class="finding-why">${escHtml(finding.rationale)}</div>`;
+  card.onclick = () => {
+    const sid = finding.session_id || state.sessionId;
+    const rid = (finding.evidence || [])[0];
+    if (rid) jumpToRecord(sid, rid);
+  };
+  return card;
+}
+
+// Opens one record in the Events view without disturbing the evidence tabs.
+async function jumpToRecord(sid, rid) {
+  if (!sid || !rid || !state.caseId) return;
+  setView("events");
+  if (sid !== state.sessionId) {
+    if (state.viewAll) setViewAll(false);
+    activateEvidence(sid);
+  }
+  let response;
+  try {
+    response = await fetch(`/event_detail/${sid}/${rid}`, { cache: "no-store" });
+  } catch (e) {
+    return;
+  }
+  if (!response.ok) return;
+  const event = await response.json();
+  state.selectedEvent = null;
+  state.selectedFull = event;
+  state.selectedSessionId = sid;
+  state.selectedLabel = labelOf(sid);
+  renderDetail(event);
+  renderNoteStrip();
+}
+
+// ---- Case flow -----------------------------------------------------------
+
+async function loadFlow() {
+  if (!state.caseId) return;
+  const status = document.getElementById("flow-status");
+  const list = document.getElementById("flow-list");
+  const windowSeconds =
+    Number(document.getElementById("flow-window").value) || 300;
+  status.textContent = "Joining evidence…";
+  let response;
+  try {
+    response = await fetch(`/api/cases/${state.caseId}/correlate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ window_seconds: windowSeconds }),
+    });
+  } catch (e) {
+    status.textContent = "Server unreachable";
+    return;
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    status.textContent = body.error || "Correlation failed";
+    list.innerHTML = "";
+    return;
+  }
+  const links = body.links || [];
+  status.textContent = `${links.length} candidate link${links.length === 1 ? "" : "s"}${body.truncated ? " (capped)" : ""} · ±${windowSeconds}s · hypothesis`;
+  list.innerHTML = "";
+  if (!links.length) {
+    list.innerHTML =
+      '<div class="view-note">No shared value between evidence inside this window. Widen the window, or the files genuinely do not overlap.</div>';
+    return;
+  }
+  links.forEach((link) => list.appendChild(flowRow(link)));
+}
+
+function flowRow(link) {
+  const row = document.createElement("div");
+  row.className = "flow-row";
+  row.title = "Hypothesis — open the target record";
+  const from = document.createElement("div");
+  from.className = "flow-side";
+  from.innerHTML = `<span class="ev-badge">${escHtml(link.from.label)}</span><span class="flow-time">${escHtml(fmtTs(link.from.ts))}</span><span class="flow-eid">${link.from.event_id}</span>`;
+  const middle = document.createElement("div");
+  middle.className = "flow-arrow";
+  middle.innerHTML = `→ <span class="flow-delta">Δ${link.delta_seconds}s</span>`;
+  const to = document.createElement("div");
+  to.className = "flow-side";
+  to.innerHTML = `<span class="ev-badge">${escHtml(link.to.label)}</span><span class="flow-time">${escHtml(fmtTs(link.to.ts))}</span><span class="flow-eid">${link.to.event_id}</span>`;
+  const reason = document.createElement("div");
+  reason.className = "flow-reason";
+  reason.textContent = link.reason;
+  const pin = document.createElement("button");
+  pin.type = "button";
+  pin.className = "rail-btn pin-btn";
+  pin.textContent = "Pin";
+  pin.title = "Keep this link in the case manifest";
+  pin.onclick = (e) => {
+    e.stopPropagation();
+    pinLink(link, pin);
+  };
+  row.appendChild(from);
+  row.appendChild(middle);
+  row.appendChild(to);
+  row.appendChild(reason);
+  row.appendChild(pin);
+  row.onclick = () => jumpToRecord(link.to.session_id, link.to.record_id);
+  return row;
+}
+
+async function pinLink(link, button) {
+  const res = await api(`/api/cases/${state.caseId}/pinned-links`, {
+    method: "PUT",
+    body: JSON.stringify({
+      from: {
+        session_id: link.from.session_id,
+        record_id: Number(link.from.record_id),
+      },
+      to: {
+        session_id: link.to.session_id,
+        record_id: Number(link.to.record_id),
+      },
+      reason: link.reason,
+    }),
+  });
+  if (!res.ok) {
+    document.getElementById("flow-status").textContent =
+      res.body.error || "Pin failed";
+    return;
+  }
+  state.pinnedLinks = res.body.pinned_links || [];
+  renderPinned();
+  if (button) {
+    button.textContent = "Pinned";
+    button.disabled = true;
+  }
+}
+
+function renderPinned() {
+  const list = document.getElementById("pinned-list");
+  if (!list) return;
+  const count = document.getElementById("pinned-count");
+  if (count) {
+    count.textContent = state.pinnedLinks.length
+      ? `${state.pinnedLinks.length} pinned`
+      : "";
+  }
+  list.innerHTML = "";
+  if (!state.pinnedLinks.length) {
+    list.innerHTML =
+      '<li class="view-note">Nothing pinned yet. Pin a link to keep it with the case and in the report.</li>';
+    return;
+  }
+  state.pinnedLinks.forEach((pin, index) => {
+    const row = document.createElement("li");
+    row.className = "pinned-row";
+    const text = document.createElement("div");
+    text.className = "pinned-text";
+    text.textContent = `${labelOf(pin.from.session_id)} #${pin.from.record_id} → ${labelOf(pin.to.session_id)} #${pin.to.record_id} — ${pin.reason}`;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "saved-search-del";
+    del.textContent = "×";
+    del.title = "Remove this pin";
+    del.onclick = (e) => {
+      e.stopPropagation();
+      unpin(index);
+    };
+    row.appendChild(text);
+    row.appendChild(del);
+    row.onclick = () => jumpToRecord(pin.to.session_id, String(pin.to.record_id));
+    list.appendChild(row);
+  });
+}
+
+async function unpin(index) {
+  const res = await api(`/api/cases/${state.caseId}/pinned-links/${index}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    document.getElementById("flow-status").textContent =
+      res.body.error || "Could not remove the pin";
+    return;
+  }
+  state.pinnedLinks = res.body.pinned_links || [];
+  renderPinned();
+}
+
+// ---- Process tree --------------------------------------------------------
+
+async function loadTree() {
+  if (!state.sessionId) return;
+  const status = document.getElementById("tree-status");
+  const list = document.getElementById("tree-list");
+  const scope = document.getElementById("tree-scope");
+  scope.textContent = labelOf(state.sessionId);
+  status.textContent = "Building…";
+  let response;
+  try {
+    response = await fetch(`/process_tree/${state.sessionId}`, {
+      cache: "no-store",
+    });
+  } catch (e) {
+    status.textContent = "Server unreachable";
+    return;
+  }
+  const tree = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    status.textContent = tree.error || "Evidence not parsed yet";
+    list.innerHTML = "";
+    return;
+  }
+  list.innerHTML = "";
+  if (!tree.available) {
+    status.textContent = "Unavailable";
+    list.innerHTML = `<div class="view-note">${escHtml(tree.note)}</div>`;
+    return;
+  }
+  status.textContent =
+    tree.note + (tree.truncated ? " Showing the first 500 nodes." : "");
+
+  const byId = new Map((tree.nodes || []).map((node) => [node.id, node]));
+  const children = new Map((tree.nodes || []).map((node) => [node.id, []]));
+  (tree.edges || []).forEach((edge) => {
+    const bucket = children.get(edge.parent);
+    if (bucket) bucket.push(edge.child);
+  });
+  const seen = new Set();
+  const render = (id, depth) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const node = byId.get(id);
+    if (!node) return;
+    const row = document.createElement("div");
+    row.className = "tree-row" + (node.parent_status === "orphan" ? " orphan" : "");
+    row.style.paddingLeft = 8 + depth * 18 + "px";
+    const end = node.end_ts ? " → " + fmtTs(node.end_ts) : "";
+    row.innerHTML = `<span class="tree-name">${escHtml(node.process || "(unknown)")} · PID ${escHtml(node.pid)}</span><span class="tree-meta">${escHtml(node.user)} · ${escHtml(fmtTs(node.start_ts))}${escHtml(end)}</span>${node.command_line ? `<span class="tree-cmd">${escHtml(node.command_line)}</span>` : ""}${node.parent_status === "orphan" ? `<span class="tree-note">${escHtml(node.parent_note)}</span>` : ""}`;
+    row.onclick = () => jumpToRecord(state.sessionId, node.record_id);
+    list.appendChild(row);
+    (children.get(id) || []).forEach((child) => render(child, depth + 1));
+  };
+  (tree.nodes || [])
+    .filter((node) => node.parent_status !== "attached")
+    .forEach((node) => render(node.id, 0));
+  (tree.nodes || []).forEach((node) => {
+    if (!seen.has(node.id)) render(node.id, 0);
+  });
+}
 
 // INIT
 loadMcpStatus();

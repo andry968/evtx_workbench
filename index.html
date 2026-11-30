@@ -348,6 +348,42 @@
 
         <!-- Center -->
         <div id="center">
+          <!-- View switch: events table, findings, case flow, process tree -->
+          <div id="view-switch" role="tablist" aria-label="View">
+            <button
+              type="button"
+              class="view-btn active"
+              data-view="events"
+              onclick="setView('events')"
+            >
+              Events
+            </button>
+            <button
+              type="button"
+              class="view-btn"
+              data-view="findings"
+              onclick="setView('findings')"
+            >
+              Findings <span class="view-count" id="findings-count"></span>
+            </button>
+            <button
+              type="button"
+              class="view-btn"
+              data-view="flow"
+              onclick="setView('flow')"
+            >
+              Case flow
+            </button>
+            <button
+              type="button"
+              class="view-btn"
+              data-view="tree"
+              onclick="setView('tree')"
+            >
+              Process tree
+            </button>
+          </div>
+
           <!-- Toolbar -->
           <div id="toolbar">
             <div id="search-wrap">
@@ -451,6 +487,72 @@
 
           <!-- Active query filters -->
           <div id="query-chips" style="display: none"></div>
+
+          <!-- Findings (M3) -->
+          <div id="findings-view" class="view-panel">
+            <div class="view-head">
+              <span class="view-title">Findings</span>
+              <span class="view-scope" id="findings-scope"></span>
+              <span class="view-status" id="findings-status"></span>
+              <button type="button" class="export-btn" onclick="loadFindings(true)">
+                Refresh
+              </button>
+            </div>
+            <div class="view-note">
+              Rules are transparent and deliberately incomplete. Each card names
+              the rule, the window and the record ids behind it.
+            </div>
+            <div id="findings-list" class="finding-list"></div>
+          </div>
+
+          <!-- Case flow: cross-evidence correlation (M3) -->
+          <div id="flow-view" class="view-panel">
+            <div class="view-head">
+              <span class="view-title">Case flow</span>
+              <label class="flow-window"
+                >Window
+                <select id="flow-window" onchange="loadFlow()">
+                  <option value="60">±1 min</option>
+                  <option value="300" selected>±5 min</option>
+                  <option value="900">±15 min</option>
+                  <option value="3600">±1 h</option>
+                  <option value="86400">±1 day</option>
+                </select>
+              </label>
+              <button type="button" class="export-btn" onclick="loadFlow(true)">
+                Run
+              </button>
+              <span class="view-status" id="flow-status"></span>
+            </div>
+            <div class="view-note hypothesis">
+              <strong>Hypothesis, not proof.</strong> Each row joins records from
+              two evidence files on a shared value. A link is a candidate to
+              check, never a claim that one event caused the other.
+            </div>
+            <div id="flow-list" class="flow-list"></div>
+            <div class="view-head pinned-head">
+              <span class="view-title">Pinned to report</span>
+              <span class="view-status" id="pinned-count"></span>
+            </div>
+            <ul id="pinned-list" class="pinned-list"></ul>
+          </div>
+
+          <!-- Process tree (M3) -->
+          <div id="tree-view" class="view-panel">
+            <div class="view-head">
+              <span class="view-title">Process tree</span>
+              <span class="view-scope" id="tree-scope"></span>
+              <span class="view-status" id="tree-status"></span>
+              <button type="button" class="export-btn" onclick="loadTree(true)">
+                Refresh
+              </button>
+            </div>
+            <div class="view-note">
+              Built from 4688/4689. A missing parent is reported as an orphan —
+              it is not guessed, and an empty tree means process auditing was off.
+            </div>
+            <div id="tree-list" class="tree-list"></div>
+          </div>
 
           <!-- Timeline -->
           <div id="timeline-panel" style="display: none">

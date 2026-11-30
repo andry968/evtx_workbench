@@ -341,7 +341,7 @@ Delete case memerlukan konfirmasi UI; server tetap menerapkan aturan "jangan hap
 | **M1 — Case core path-only** (2–3 hari) | Skema v1, CRUD case REST, validasi + hash + allowlist, re-parse, kuota, Close vs Delete | Create dari path sukses; hash diubah → `TAMPER`; path luar root ditolak; delete manifest tidak menghapus file bukti; kuota penuh ditolak jelas | **Selesai** — lihat §16 |
 | **M2a — Welcome & case manager** (1–2 hari) | Logo + Welcome, form New case, daftar Open case, Delete dengan konfirmasi, state Parsing, Close case | Alur Welcome → Create → Parsing → workspace lolos di browser; Delete konfirmasi dan file evidence tetap ada | **Selesai** — lihat §17 |
 | **M2b — Workspace** (2–3 hari) | Tab evidence, rightbar, lintas-search, timeline gabungan, notebook, light theme, keyboard nav, timezone | Refresh tidak hilang konteks; pivot user/IP lintas 4 evidence; timestamp berlabel UTC/lokal | **Selesai** — lihat §17 |
-| **M3 — Findings, tree & Alur Kasus** (3–4 hari) | Rule JSON baru, Findings UI, process tree, korelasi timeline + alasan + pin | Output UI == `find_findings`; tree benar pada PID reuse/orphan; korelasi chain 3 evidence tampil dengan alasan dan klik lompat ke record; label hipotesis | Belum mulai |
+| **M3 — Findings, tree & Alur Kasus** (3–4 hari) | Rule JSON baru, Findings UI, process tree, korelasi timeline + alasan + pin | Output UI == `find_findings`; tree benar pada PID reuse/orphan; korelasi chain 3 evidence tampil dengan alasan dan klik lompat ke record; label hipotesis | **Selesai** — lihat §18 |
 | **M4 — MCP & export** (1–2 hari) | `process_tree`, `case_correlate`, resource case, prompt, CSV/JSONL/case JSON, sanitizer, skill | Agent menyelesaikan investigasi lintas evidence tanpa dump raw; export memuat pinned links + EventData + ts | Belum mulai |
 | **M5 — Hardening & rilis** (1 hari) | CSRF, permission, audit, CI, docs, tag rilis | `doctor` hijau; negatif test lolos; artifact linux-x64 | Belum mulai |
 
@@ -418,6 +418,7 @@ Menunggu M1–M5:
 | 2026-11-28 | `ef161dc` | M0 — isolasi identitas workbench, doctor, test, docs |
 | 2026-11-28 | — | Revisi PLAN: path-only tanpa upload, Welcome & case manager, Alur Kasus v1 (belum di-commit) |
 | 2026-11-30 | — | M2a + M2b: Welcome/case manager, tab evidence, lintas-search, timeline gabungan, notebook, light theme, timezone, keyboard (§17) |
+| 2026-11-30 | — | M3: rule engine ops + 4 rule baru, Findings UI, process tree 4688/4689, korelasi lintas evidence + pin, label hipotesis (§18) |
 
 ---
 
@@ -576,3 +577,101 @@ File yang disentuh: `index.html` (struktur Welcome + workspace), `src/app.js`
 Sisa M2: **tidak ada kode**; yang tersisa hanya verifikasi visual/klik di browser
 dan bukti pivot 4 evidence. Keduanya masuk daftar uji E2E §11 dan bisa dijalankan
 sebelum M3 dimulai.
+
+---
+
+## 18. M3 — catatan implementasi
+
+**Selesai:** Findings, process tree, dan Alur Kasus (korelasi + pin).
+
+### 18.1 Yang dibangun
+
+**Engine**
+
+- `native/src/findings.rs`: condition ops baru `equals`, `contains`, `ip_public`
+  (plus `Condition.value` opsional), helper `is_public_ip`, dan 2 unit test.
+- `native/data/findings.json` → `rules_version: "2026-11.1"`; 4 rule baru:
+  `rdp_logon_from_public_ip`, `rdp_failure_from_public_ip`, `encoded_command`,
+  `audit_tamper`.
+- `native/src/proctree.rs`: `build(&[Event]) -> ProcessTree` dari 4688/4689,
+  node/edge, `parent_status` (`root`/`attached`/`orphan`) + `parent_note`,
+  exit 4689 dipasangkan ke node yang mulai lebih dulu, MAX_NODES 500.
+  Log tanpa 4688 → `available: false` + catatan bahwa auditing mungkin mati.
+- `native/src/correlation.rs`: `Record::from_event`, `correlate(records, window,
+  keys)`, key default `user/ip/computer/logon_id/process`, window 1…86400,
+  hanya lintas evidence, nearest partner per record, cap 200, tiap link
+  `hypothesis: true`.
+- `case.rs`: `upsert_pinned_link` (session harus ada, `record_id` > 0, reason
+  disanitasi + di-clip, dedupe pasangan from/to, kuota) dan
+  `remove_pinned_link(index)`.
+
+**HTTP (read-only kecuali pin)**
+
+- `GET /findings/{id}` — keluaran evaluator bersama, **identik** dengan
+  `find_findings` MCP.
+- `GET /api/cases/{id}/findings` — findings semua evidence siap, diberi
+  `session_id` + `label`, urut prioritas lalu count, cap 100.
+- `GET /process_tree/{id}`.
+- `POST /api/cases/{id}/correlate` — body `window_seconds`, `keys`, `session_ids`
+  opsional.
+- `PUT /api/cases/{id}/pinned-links`, `DELETE /api/cases/{id}/pinned-links/{index}`
+  — keduanya lewat aturan `Origin` yang sama dengan write case lain.
+
+**UI**
+
+- Switch view: **Events / Findings / Case flow / Process tree** (`Alt+E/F/G/P`).
+- Findings: kartu prioritas + ATT&CK + alasan + jumlah record; klik kartu →
+  `jumpToRecord(session_id, record_id)` membuka record di view Events.
+  `Alt+J`/`Alt+K` pindah antar kartu.
+- Case flow: pilih window (±1m…±1d), baris menyebut nilai yang sama, Δ, label
+  evidence dan EID; klik baris → record tujuan; **Pin** menyimpan ke manifest,
+  daftar pin bisa dihapus dan bertahan setelah reload.
+- Process tree: indentasi, `orphan` ditandai + alasannya; log tanpa 4688
+  menampilkan penjelasan, bukan pohon kosong.
+- Sidebar filter + toolbar disembunyikan di view non-Events supaya panel dapat
+  lebar penuh; dikembalikan lewat `applyVolumeVisibility()`/`syncRangeBar()` agar
+  brush timeline tidak rusak.
+
+### 18.2 Keputusan yang diambil
+
+1. **Tidak ada rule stateful.** Urutan `account_created_then_privileged_group`
+   butuh state antar-event; itu tidak muat di format rule data. Ditambahkan 4
+   rule baru yang tetap deklaratif dan deviasi ini dicatat di sini.
+2. **Findings UI memakai evaluator yang sama, bukan salinan.** Test paritas
+   membandingkan JSON endpoint dengan `findings::evaluate` langsung.
+3. **Korelasi adalah join, bukan inferensi.** Hanya lintas evidence, nearest
+   partner, dan `hypothesis: true` ada di payload agar klien tidak bisa
+   menampilkannya sebagai sebab-akibat.
+4. **PID reuse diselesaikan dengan waktu.** Parent harus mulai lebih awal;
+   kalau tidak, node jadi `orphan` dengan catatan, bukan edge palsu.
+5. **Auditing mati ≠ tidak ada proses.** `available: false` + `note` eksplisit.
+6. **Pin divalidasi terhadap manifest.** Session di luar case → `404`, pasangan
+   sama mengganti reason (bukan duplikat), reason kosong → `pinned by analyst`.
+7. **Tree/korelasi/findings tidak menulis ke case** kecuali pin; tetap read-only
+   sesuai §0.
+
+### 18.3 Checklist M3
+
+- [x] Rule JSON baru + ops `equals`/`contains`/`ip_public`; `rules_version` naik (§7)
+- [x] `GET /findings/{id}` identik dengan `find_findings` MCP (test paritas) (§7)
+- [x] `GET /api/cases/{id}/findings` menjumlah semua evidence siap + label; total == jumlah per evidence (§7)
+- [x] Process tree 4688/4689: parent lebih tua, PID reuse → orphan, missing parent → orphan + alasan, tanpa 4688 → `available:false` (§8)
+- [x] Korelasi lintas evidence: window, key default, nearest partner, cap 200, `hypothesis:true`; same-evidence tidak pernah dilink (§8)
+- [x] Pin: PUT/DELETE, validasi session, dedupe pasangan, bertahan setelah reload, `Origin` asing → 403 (§8)
+- [x] UI empat view + keyboard `Alt+E/F/G/P`, `Alt+J/K`; klik kartu/baris → record di view Events (§9)
+- [x] Label hipotesis terlihat di UI (banner Case flow + `hypothesis` di payload) (§9)
+- [x] `cargo test --offline`: **151 hijau, 1 ignored** (sebelumnya 137); `clippy --all-targets -D warnings` bersih; `node --check src/app.js` OK (§11)
+- [x] Uji browser CDP: Findings (1 kartu, scope per evidence & All evidence, keyboard), klik kartu → record 1102 terbuka, Case flow 14 link dengan `Δ0s` dan label dua evidence, Pin → `1 pinned`, bertahan setelah reload, hapus pin → 0, klik baris → record 4625 terbuka, Process tree → `Unavailable` + alasan 4688, kembali ke Events utuh; **0 error konsol**
+- [x] Bug yang ditemukan uji browser dan diperbaiki: sidebar filter + toolbar melayang menutupi view baru → disembunyikan di view non-Events
+- [x] Docs: `docs/API.md` (5 endpoint M3 + semantik hipotesis/pin), `README.md` (status M3, highlights, alur, shortcut, batasan)
+
+### 18.4 Batasan pengujian M3 (jujur)
+
+- **Tidak ada fixture 4688** di repo, jadi view Process tree hanya teruji pada
+  jalur "auditing off" di browser. Logika pohon (attach, PID reuse, orphan)
+  diuji dengan 4 unit test sintetis; belum ada bukti visual pohon berisi.
+- **Fixture tidak berbagi nilai identitas**, jadi korelasi pada tiga fixture asli
+  menghasilkan 0 link. Jalur UI-nya diuji dengan menambahkan salinan fixture yang
+  sama sebagai evidence kedua (14 link `user=IEUser`), lalu salinan dihapus.
+  Ini menguji join + pin, bukan cerita lintas host yang realistis.
+- Belum ada ekspor yang menyertakan pinned links; itu bagian M4.
