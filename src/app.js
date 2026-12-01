@@ -397,6 +397,18 @@ async function closeCase() {
   showWelcome();
 }
 
+/// Closing never deletes anything, so it asks first and says what is kept.
+async function requestCloseCase() {
+  if (!state.caseId) return;
+  const ok = await askConfirm(
+    "Close case",
+    `Close “${state.caseTitle}”?\n\nThe case stays saved and can be reopened from Open case. Evidence files are left untouched.`,
+    "Close case",
+    { danger: false },
+  );
+  if (ok) closeCase();
+}
+
 async function deleteCaseById(id, title, count) {
   const ok = await askConfirm(
     "Delete case",
@@ -419,7 +431,7 @@ async function deleteCaseById(id, title, count) {
   loadCases();
 }
 
-function askConfirm(title, text, okLabel) {
+function askConfirm(title, text, okLabel, options = {}) {
   return new Promise((resolve) => {
     const overlay = document.getElementById("confirm-overlay");
     const okBtn = document.getElementById("confirm-ok");
@@ -427,6 +439,7 @@ function askConfirm(title, text, okLabel) {
     document.getElementById("confirm-title").textContent = title;
     document.getElementById("confirm-text").textContent = text;
     okBtn.textContent = okLabel || "Delete";
+    okBtn.className = "mcp-mini" + (options.danger === false ? "" : " danger");
     overlay.classList.add("open");
     const done = (value) => {
       overlay.classList.remove("open");
@@ -3111,7 +3124,14 @@ function applyTheme(theme) {
   const light = theme === "light";
   document.body.classList.toggle("light", light);
   const btn = document.getElementById("theme-btn");
-  if (btn) btn.textContent = light ? "Dark" : "Light";
+  if (btn) {
+    // The icon shows the mode you switch to, not the one you are in.
+    btn.textContent = light ? "☾" : "☀";
+    btn.setAttribute(
+      "aria-label",
+      light ? "Switch to the dark theme" : "Switch to the light theme",
+    );
+  }
   try {
     localStorage.setItem(THEME_KEY, light ? "light" : "dark");
   } catch (e) {

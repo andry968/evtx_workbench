@@ -1919,6 +1919,11 @@ tr.selected td {
   align-items: center;
   gap: 8px;
 }
+#titlebar .icon-btn {
+  padding: 3px 8px 4px;
+  font-size: 14px;
+  line-height: 1.1;
+}
 
 /* WELCOME */
 #upload-overlay {

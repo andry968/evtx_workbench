@@ -317,27 +317,37 @@
         <div class="title-actions">
           <button
             type="button"
+            class="export-btn icon-btn"
+            id="theme-btn"
+            onclick="toggleTheme()"
+            title="Toggle light / dark theme (T)"
+            aria-label="Toggle light or dark theme"
+          >
+            ☾
+          </button>
+          <button
+            type="button"
             class="export-btn"
             id="tz-btn"
             onclick="toggleTimezone()"
-            title="Toggle the timestamp timezone (Alt+Z)"
+            title="Toggle the timestamp timezone (Z)"
           >
             UTC
           </button>
           <button
             type="button"
             class="export-btn"
-            id="theme-btn"
-            onclick="toggleTheme()"
-            title="Toggle light / dark theme (Alt+T)"
+            id="export-btn"
+            onclick="openExportPanel()"
+            title="Export events or the case manifest"
           >
-            Light
+            Export
           </button>
           <button
             type="button"
             class="upload-btn"
-            onclick="closeCase()"
-            title="Close the case and return to Welcome (Alt+W). The case is kept."
+            onclick="requestCloseCase()"
+            title="Close the case and return to the case list (W)"
           >
             Close case
           </button>
@@ -619,15 +629,6 @@
                 >
               </div>
             </div>
-            <button
-              type="button"
-              class="export-btn"
-              id="export-btn"
-              onclick="openExportPanel()"
-              title="Export events or the case manifest"
-            >
-              Export
-            </button>
           </div>
 
           <!-- Compact range indicator (volume graph hidden) -->
