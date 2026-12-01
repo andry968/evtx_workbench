@@ -3144,56 +3144,60 @@ function toggleTheme() {
 }
 
 // ===========================================================================
-// KEYBOARD: evidence navigation and view toggles
+// KEYBOARD: one plain-key map, no browser collisions
 // ===========================================================================
+// Plain keys are deliberate: Alt+arrows are browser history, Alt+E / Alt+F open
+// the browser menu, and Ctrl+G is find-next. Nothing here shadows a browser
+// binding, and every shortcut is ignored while typing or while a dialog is up.
 
-document.addEventListener("keydown", (e) => {
-  if (!e.altKey || e.ctrlKey || e.metaKey) return;
-  if (document.getElementById("confirm-overlay").classList.contains("open")) return;
-  if (!state.caseId) return;
-  const key = e.key;
-  if (key === "ArrowRight") {
-    e.preventDefault();
-    cycleEvidence(1);
-  } else if (key === "ArrowLeft") {
-    e.preventDefault();
-    cycleEvidence(-1);
-  } else if (/^[1-9]$/.test(key)) {
-    const ev = state.evidence[Number(key) - 1];
-    if (ev) {
-      if (state.viewAll) setViewAll(false);
-      activateEvidence(ev.id);
-    }
-  } else if (key.toLowerCase() === "a") {
-    setViewAll(!state.viewAll);
-  } else if (key.toLowerCase() === "z") {
-    toggleTimezone();
-  } else if (key.toLowerCase() === "t") {
-    toggleTheme();
-  } else if (key.toLowerCase() === "w") {
-    closeCase();
-  } else if (key.toLowerCase() === "s") {
-    e.preventDefault();
-    toggleStar();
-  } else if (key.toLowerCase() === "f") {
-    setView("findings");
-  } else if (key.toLowerCase() === "g") {
-    setView("flow");
-  } else if (key.toLowerCase() === "p") {
-    setView("tree");
-  } else if (key.toLowerCase() === "e") {
-    setView("events");
-  } else if (key.toLowerCase() === "j") {
-    e.preventDefault();
-    cycleFinding(1);
-  } else if (key.toLowerCase() === "k") {
-    e.preventDefault();
-    cycleFinding(-1);
+const SHORTCUTS = [
+  ["/", "Search query"],
+  ["I", "Event ID filter"],
+  ["R", "Source filter"],
+  ["S", "Star the selected record"],
+  ["[  ]", "Previous / next evidence"],
+  ["1 – 9", "Evidence by number"],
+  ["A", "All evidence"],
+  ["←  →", "Previous / next page"],
+  ["G", "Go to page"],
+  ["E F C P L", "Events, findings, flow, tree, sessions"],
+  ["J K", "Next / previous finding"],
+  ["T", "Light / dark theme"],
+  ["Z", "Timestamp timezone"],
+  ["W", "Close case"],
+];
+
+function renderShortcutGuide() {
+  const list = document.getElementById("shortcut-list");
+  if (!list) return;
+  list.innerHTML = SHORTCUTS.map(
+    ([keys, label]) =>
+      `<div class="shortcut-row"><dt>${escHtml(keys)}</dt><dd>${escHtml(label)}</dd></div>`,
+  ).join("");
+}
+
+const SHORTCUT_PREF = "evtxShortcutGuide";
+
+function applyShortcutGuide(expanded) {
+  const hint = document.getElementById("shortcut-hint");
+  if (!hint) return;
+  hint.classList.toggle("collapsed", !expanded);
+  document
+    .getElementById("shortcut-toggle")
+    .setAttribute("aria-expanded", expanded ? "true" : "false");
+}
+
+function toggleShortcutGuide() {
+  const hint = document.getElementById("shortcut-hint");
+  const expanded = hint.classList.contains("collapsed");
+  applyShortcutGuide(expanded);
+  try {
+    localStorage.setItem(SHORTCUT_PREF, expanded ? "1" : "0");
+  } catch (e) {
+    /* private mode: the guide still toggles for this page */
   }
-});
+}
 
-// Plain keys (no Alt/Ctrl/Meta): pagination. Alt+arrows still move evidence,
-// so page movement gets the unmodified arrows. Press G for an exact page.
 function isTypingTarget(target) {
   if (!target) return false;
   const tag = target.tagName;
@@ -3206,41 +3210,108 @@ function isTypingTarget(target) {
 }
 
 function blockingOverlayOpen() {
-  return ["goto-overlay", "export-overlay", "mcp-overlay", "confirm-overlay"].some(
-    (id) => {
-      const el = document.getElementById(id);
-      return el && (el.classList.contains("open") || el.style.display === "flex");
-    },
-  );
+  return [
+    "goto-overlay",
+    "export-overlay",
+    "mcp-overlay",
+    "confirm-overlay",
+    "browse-overlay",
+    "add-evidence-overlay",
+  ].some((id) => {
+    const el = document.getElementById(id);
+    return el && (el.classList.contains("open") || el.style.display === "flex");
+  });
+}
+
+function focusSearchInput(id) {
+  if (state.view !== "events") setView("events");
+  const input = document.getElementById(id);
+  if (!input) return;
+  input.focus();
+  input.select();
 }
 
 document.addEventListener("keydown", (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey) return;
-  if (!state.caseId || state.view !== "events") return;
+  if (!state.caseId) return;
   if (isTypingTarget(e.target)) return;
   if (e.target && e.target.id === "detail-splitter") return;
   if (blockingOverlayOpen()) return;
-  if (e.key === "ArrowRight") {
+  if (e.key === "Escape") return;
+
+  const key = e.key;
+  const lower = key.toLowerCase();
+
+  if (key === "/") {
+    e.preventDefault();
+    focusSearchInput("search-input");
+    return;
+  }
+  if (lower === "i") {
+    e.preventDefault();
+    focusSearchInput("eid-filter");
+    return;
+  }
+  if (lower === "r") {
+    e.preventDefault();
+    focusSearchInput("src-filter");
+    return;
+  }
+  if (lower === "s") {
+    e.preventDefault();
+    toggleStar();
+    return;
+  }
+
+  if (key === "[") {
+    e.preventDefault();
+    cycleEvidence(-1);
+    return;
+  }
+  if (key === "]") {
+    e.preventDefault();
+    cycleEvidence(1);
+    return;
+  }
+  if (/^[1-9]$/.test(key)) {
+    const ev = state.evidence[Number(key) - 1];
+    if (ev) {
+      if (state.viewAll) setViewAll(false);
+      activateEvidence(ev.id);
+    }
+    return;
+  }
+
+  if (lower === "a") return setViewAll(!state.viewAll);
+  if (lower === "t") return toggleTheme();
+  if (lower === "z") return toggleTimezone();
+  if (lower === "w") return requestCloseCase();
+  if (lower === "e") return setView("events");
+  if (lower === "f") return setView("findings");
+  if (lower === "c") return setView("flow");
+  if (lower === "p") return setView("tree");
+  if (lower === "l") return setView("sessions");
+  if (lower === "j") {
+    e.preventDefault();
+    return cycleFinding(1);
+  }
+  if (lower === "k") {
+    e.preventDefault();
+    return cycleFinding(-1);
+  }
+
+  // Paging only makes sense over the event table.
+  if (state.view !== "events") return;
+  if (key === "ArrowRight") {
     e.preventDefault();
     goPage(state.page + 1);
-  } else if (e.key === "ArrowLeft") {
+  } else if (key === "ArrowLeft") {
     e.preventDefault();
     goPage(state.page - 1);
-  } else if (e.key.toLowerCase() === "g") {
+  } else if (lower === "g") {
     e.preventDefault();
     openGotoPage();
   }
-});
-
-// Ctrl+G is the explicit combination for the same jump overlay.
-document.addEventListener("keydown", (e) => {
-  if (!e.ctrlKey || e.altKey || e.metaKey) return;
-  if (e.key.toLowerCase() !== "g") return;
-  if (isTypingTarget(e.target)) return;
-  if (!state.caseId || state.view !== "events") return;
-  if (blockingOverlayOpen()) return;
-  e.preventDefault();
-  openGotoPage();
 });
 
 // ===========================================================================
@@ -3624,6 +3695,8 @@ async function loadTree() {
 }
 
 // INIT
+renderShortcutGuide();
+applyShortcutGuide(localStorage.getItem(SHORTCUT_PREF) !== "0");
 loadMcpStatus();
 loadColumnPrefs();
 applyColumnVisibility();

@@ -2390,13 +2390,19 @@ tr.selected td {
 
 /* CASE RAIL */
 #case-rail {
+  position: relative;
   width: 250px;
   flex-shrink: 0;
   border-left: 1px solid var(--border);
   background: var(--bg);
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+.rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 .rail-section {
   border-bottom: 1px solid var(--border);
@@ -2574,20 +2580,68 @@ tr.selected td {
   padding: 5px 7px;
   font-size: 11px;
 }
-.rail-keys {
-  list-style: none;
-  font-size: 10.5px;
+/* shortcut guide: pinned to the bottom-right corner of the rail */
+#shortcut-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.shortcut-toggle {
+  background: var(--bg2);
+  border: 1px solid var(--border2);
+  border-radius: 4px;
   color: var(--text-dim);
+  font-size: 10px;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.shortcut-toggle:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.shortcut-card {
+  position: absolute;
+  right: 0;
+  bottom: 27px;
+  width: 236px;
+  background: var(--bg2);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+  padding: 8px 10px;
+}
+#shortcut-hint.collapsed .shortcut-card {
+  display: none;
+}
+.shortcut-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
-.rail-keys kbd {
+.shortcut-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.shortcut-row dt {
+  flex: 0 0 auto;
+  min-width: 52px;
+  text-align: right;
   font-family: var(--mono);
   font-size: 9.5px;
-  border: 1px solid var(--border2);
-  border-radius: 3px;
-  padding: 0 3px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.shortcut-row dd {
+  font-size: 10px;
+  color: var(--text-dim);
+  line-height: 1.35;
 }
 
 /* NOTE STRIP */

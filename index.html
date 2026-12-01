@@ -443,6 +443,7 @@
               type="number"
               id="eid-filter"
               placeholder="e.g. 4624"
+              title="Filter by Event ID (I)"
             />
           </div>
           <div class="sidebar-section">
@@ -452,6 +453,7 @@
               type="text"
               id="src-filter"
               placeholder="Filter source..."
+              title="Filter by provider (R)"
             />
           </div>
           <div class="sidebar-section">
@@ -536,7 +538,7 @@
                 type="text"
                 id="search-input"
                 placeholder="Search — e.g. level:error user:jsmith -service /4625/"
-                title="Filters: level, event_id, source, computer, channel, user, ip, notable. Free text supports -negation and /regex/. Combine freely."
+                title="Press / to focus. Filters: level, event_id, source, computer, channel, user, ip, notable. Free text supports -negation and /regex/."
                 oninput="onSearchInput()"
                 onkeydown="onSearchKeydown(event)"
                 onblur="hideSuggestionsSoon()"
@@ -879,7 +881,7 @@
                 id="star-btn"
                 class="star-btn"
                 onclick="toggleStar()"
-                title="Star this record (Alt+S)"
+                title="Star this record (S)"
                 aria-pressed="false"
               >
                 ☆
@@ -914,6 +916,7 @@
 
         <!-- Case rail: evidence list + notebook -->
         <aside id="case-rail" aria-label="Case evidence and notebook">
+          <div class="rail-scroll">
           <div class="rail-section">
             <div class="rail-title rail-title-evidence">
               <span>
@@ -921,7 +924,7 @@
               </span>
               <label
                 class="all-evidence rail-all-evidence"
-                title="Search, sort and build one timeline across every evidence file (Alt+A)"
+                title="Search, sort and build one timeline across every evidence file (A)"
               >
                 <input
                   type="checkbox"
@@ -962,18 +965,21 @@
               <div class="rail-note" id="saved-search-status"></div>
             </div>
           </div>
-          <div class="rail-section">
-            <div class="rail-title">Shortcuts</div>
-            <ul class="rail-keys">
-              <li><kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> evidence</li>
-              <li><kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> evidence</li>
-              <li><kbd>Alt</kbd>+<kbd>A</kbd> all evidence</li>
-              <li><kbd>←</kbd>/<kbd>→</kbd> previous / next page</li>
-              <li><kbd>G</kbd> / <kbd>Ctrl</kbd>+<kbd>G</kbd> go to page</li>
-              <li><kbd>Alt</kbd>+<kbd>Z</kbd> timezone</li>
-              <li><kbd>Alt</kbd>+<kbd>T</kbd> theme</li>
-              <li><kbd>Alt</kbd>+<kbd>W</kbd> close case</li>
-            </ul>
+          </div>
+          <div id="shortcut-hint">
+            <button
+              type="button"
+              class="shortcut-toggle"
+              id="shortcut-toggle"
+              onclick="toggleShortcutGuide()"
+              aria-expanded="true"
+              title="Show or hide the shortcut guide"
+            >
+              ⌨ Shortcuts
+            </button>
+            <div class="shortcut-card" id="shortcut-card">
+              <dl class="shortcut-list" id="shortcut-list"></dl>
+            </div>
           </div>
         </aside>
       </div>
