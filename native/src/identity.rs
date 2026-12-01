@@ -41,13 +41,17 @@ pub fn check() -> (Vec<String>, bool) {
     for value in values {
         for collision in ["evtx_viewer", "evtx-viewer", "evtx_uploads"] {
             if value.contains(collision) {
-                lines.push(format!("ERROR: {value:?} still contains viewer identifier {collision:?}"));
+                lines.push(format!(
+                    "ERROR: {value:?} still contains viewer identifier {collision:?}"
+                ));
                 ok = false;
             }
         }
     }
     if DEFAULT_PORT == VIEWER_PORT {
-        lines.push(format!("ERROR: default port collides with the viewer ({VIEWER_PORT})"));
+        lines.push(format!(
+            "ERROR: default port collides with the viewer ({VIEWER_PORT})"
+        ));
         ok = false;
     }
     if let Ok(port) = std::env::var("EVTXWB_PORT") {
@@ -66,10 +70,7 @@ pub fn check() -> (Vec<String>, bool) {
                 use std::os::unix::fs::PermissionsExt;
                 match std::fs::metadata(&dir) {
                     Ok(meta) if meta.permissions().mode() & 0o777 != 0o700 => {
-                        lines.push(format!(
-                            "ERROR: case dir {} is not 0700",
-                            dir.display()
-                        ));
+                        lines.push(format!("ERROR: case dir {} is not 0700", dir.display()));
                         ok = false;
                     }
                     Ok(_) => lines.push(format!("case dir mode: 0700 ({})", dir.display())),

@@ -40,9 +40,49 @@
           </div>
         </div>
 
-        <div class="welcome-grid">
-          <section class="welcome-panel">
+        <!-- Step 1: pick New case or Open case. Each choice has its own page. -->
+        <div id="welcome-home" class="welcome-view">
+          <div class="welcome-choices">
+            <button
+              type="button"
+              class="welcome-choice"
+              onclick="showWelcomeView('new')"
+            >
+              <span class="welcome-choice-title">New case</span>
+              <span class="welcome-choice-sub">
+                Reference an .evtx file by its path and start a fresh case.
+              </span>
+            </button>
+            <button
+              type="button"
+              class="welcome-choice"
+              onclick="showWelcomeView('open')"
+            >
+              <span class="welcome-choice-title">Open case</span>
+              <span class="welcome-choice-sub">
+                Resume a saved case and its evidence from disk.
+              </span>
+            </button>
+          </div>
+          <div class="welcome-foot">
+            Path-only · SHA-256 verified on open · Delete case never deletes the
+            evidence file
+          </div>
+        </div>
+
+        <div id="welcome-new" class="welcome-view" style="display: none">
+          <div class="welcome-view-head">
+            <button
+              type="button"
+              class="welcome-back"
+              onclick="showWelcomeView('home')"
+            >
+              ← Back
+            </button>
             <h2 class="welcome-panel-title">New case</h2>
+            <span></span>
+          </div>
+          <section class="welcome-panel">
             <form id="new-case-form" class="new-case-form">
               <input
                 type="text"
@@ -66,14 +106,23 @@
               Allowed roots: <span id="welcome-roots">…</span>
             </div>
           </section>
+        </div>
 
+        <div id="welcome-open" class="welcome-view" style="display: none">
+          <div class="welcome-view-head">
+            <button
+              type="button"
+              class="welcome-back"
+              onclick="showWelcomeView('home')"
+            >
+              ← Back
+            </button>
+            <h2 class="welcome-panel-title">Open case</h2>
+            <button type="button" class="mcp-mini" onclick="loadCases()">
+              Refresh
+            </button>
+          </div>
           <section class="welcome-panel">
-            <div class="welcome-panel-head">
-              <h2 class="welcome-panel-title">Open case</h2>
-              <button type="button" class="mcp-mini" onclick="loadCases()">
-                Refresh
-              </button>
-            </div>
             <button
               type="button"
               id="resume-case"
@@ -84,11 +133,10 @@
               <div class="case-empty">Loading cases…</div>
             </div>
           </section>
-        </div>
-
-        <div class="welcome-foot">
-          Path-only · SHA-256 verified on open · Delete case never deletes the
-          evidence file
+          <div class="welcome-foot">
+            Path-only · SHA-256 verified on open · Delete case never deletes the
+            evidence file
+          </div>
         </div>
       </div>
     </div>
@@ -171,50 +219,6 @@
             Close case
           </button>
         </div>
-      </div>
-
-      <!-- Evidence tabs -->
-      <div id="evidence-bar">
-        <div id="evidence-tabs" role="tablist" aria-label="Evidence"></div>
-        <button
-          type="button"
-          class="export-btn"
-          id="add-evidence-btn"
-          onclick="toggleAddEvidence()"
-          title="Add another .evtx file to this case by path"
-        >
-          + Evidence
-        </button>
-        <label class="all-evidence" title="Search, sort and build one timeline across every evidence file (Alt+A)">
-          <input
-            type="checkbox"
-            id="all-evidence"
-            onchange="setViewAll(this.checked)"
-          />
-          All evidence
-        </label>
-        <div id="add-evidence-form" style="display: none">
-          <input
-            type="text"
-            id="add-evidence-path"
-            placeholder="/absolute/path/to/Other.evtx"
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <input
-            type="text"
-            id="add-evidence-label"
-            placeholder="Label (DC01)"
-            autocomplete="off"
-          />
-          <button type="button" class="mcp-mini" onclick="addEvidence()">
-            Add
-          </button>
-          <button type="button" class="mcp-mini" onclick="toggleAddEvidence(false)">
-            Cancel
-          </button>
-        </div>
-        <div class="add-evidence-error" id="add-evidence-error"></div>
       </div>
 
       <!-- Summary strip -->
@@ -432,15 +436,35 @@
                 onclick="toggleVolumeMenu(event)"
                 aria-haspopup="true"
                 aria-expanded="false"
-                title="Show or hide the event volume graph"
+                title="Choose the event volume visualization"
               >
-                Volume Graph ▾
+                Visualize ▾
               </button>
-              <div class="col-menu" id="tl-menu" style="display: none">
-                <label
-                  ><input type="checkbox" id="tl-toggle" checked /> Show volume
-                  graph</label
-                >
+              <div class="col-menu tl-menu" id="tl-menu" style="display: none">
+                <label class="tl-mode-label">
+                  <input
+                    type="radio"
+                    name="tl-mode"
+                    value="bars"
+                    checked
+                    onchange="setTimelineMode('bars')"
+                  />
+                  Volume graph (bars)
+                </label>
+                <label class="tl-mode-label">
+                  <input
+                    type="radio"
+                    name="tl-mode"
+                    value="line"
+                    onchange="setTimelineMode('line')"
+                  />
+                  Volume line (gradient)
+                </label>
+                <div class="col-menu-sep"></div>
+                <label>
+                  <input type="checkbox" id="tl-toggle" checked /> Show
+                  visualization
+                </label>
               </div>
             </div>
             <div id="col-menu-wrap">
@@ -473,7 +497,15 @@
             >
               Logon Sessions
             </button>
-            <button class="export-btn" onclick="exportCSV()">Export CSV</button>
+            <button
+              type="button"
+              class="export-btn"
+              id="export-btn"
+              onclick="openExportPanel()"
+              title="Export events or the case manifest"
+            >
+              Export
+            </button>
           </div>
 
           <!-- Compact range indicator (volume graph hidden) -->
@@ -570,6 +602,27 @@
             </div>
             <div id="timeline">
               <div id="tl-bars"></div>
+              <svg
+                id="tl-line"
+                viewBox="0 0 1000 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient
+                    id="tl-line-grad"
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="0%" class="tl-grad-top" />
+                    <stop offset="100%" class="tl-grad-bottom" />
+                  </linearGradient>
+                </defs>
+                <path id="tl-line-area" class="tl-line-area" d="" />
+                <path id="tl-line-stroke" class="tl-line-stroke" d="" />
+              </svg>
               <div id="tl-selection"></div>
               <div id="tl-cursor"></div>
               <div id="tl-tip" role="tooltip"></div>
@@ -717,18 +770,60 @@
         <!-- Case rail: evidence list + notebook -->
         <aside id="case-rail" aria-label="Case evidence and notebook">
           <div class="rail-section">
-            <div class="rail-title">
-              Evidence <span class="rail-case-id" id="rail-case-id"></span>
+            <div class="rail-title rail-title-evidence">
+              <span>
+                Evidence <span class="rail-case-id" id="rail-case-id"></span>
+              </span>
+              <label
+                class="all-evidence rail-all-evidence"
+                title="Search, sort and build one timeline across every evidence file (Alt+A)"
+              >
+                <input
+                  type="checkbox"
+                  id="all-evidence"
+                  onchange="setViewAll(this.checked)"
+                />
+                All
+              </label>
             </div>
             <ul class="rail-evidence" id="rail-evidence"></ul>
             <button
               type="button"
-              class="rail-btn"
-              onclick="closeCase()"
-              title="Return to Welcome. The case and its evidence stay on disk."
+              class="rail-btn rail-add-evidence"
+              id="add-evidence-btn"
+              onclick="toggleAddEvidence()"
+              title="Add another .evtx file to this case by path"
             >
-              Close case
+              + Add evidence
             </button>
+            <div id="add-evidence-form" style="display: none">
+              <input
+                type="text"
+                id="add-evidence-path"
+                placeholder="/absolute/path/to/Other.evtx"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <input
+                type="text"
+                id="add-evidence-label"
+                placeholder="Label (DC01)"
+                autocomplete="off"
+              />
+              <div class="add-evidence-actions">
+                <button type="button" class="mcp-mini" onclick="addEvidence()">
+                  Add
+                </button>
+                <button
+                  type="button"
+                  class="mcp-mini"
+                  onclick="toggleAddEvidence(false)"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+            <div class="add-evidence-error" id="add-evidence-error"></div>
           </div>
           <div class="rail-section">
             <div class="rail-title">Notebook</div>
@@ -756,6 +851,8 @@
               <li><kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> evidence</li>
               <li><kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> evidence</li>
               <li><kbd>Alt</kbd>+<kbd>A</kbd> all evidence</li>
+              <li><kbd>←</kbd>/<kbd>→</kbd> previous / next page</li>
+              <li><kbd>G</kbd> / <kbd>Ctrl</kbd>+<kbd>G</kbd> go to page</li>
               <li><kbd>Alt</kbd>+<kbd>Z</kbd> timezone</li>
               <li><kbd>Alt</kbd>+<kbd>T</kbd> theme</li>
               <li><kbd>Alt</kbd>+<kbd>W</kbd> close case</li>
@@ -789,7 +886,129 @@
       </div>
     </div>
 
-    <!-- MCP server panel -->
+    <!-- Mini overlay for jumping straight to a page (press G) -->
+    <div id="goto-overlay" role="dialog" aria-modal="true" aria-label="Go to page">
+      <div class="goto-box">
+        <div class="goto-title">Go to page</div>
+        <form
+          id="goto-form"
+          onsubmit="event.preventDefault(); submitGotoPage();"
+        >
+          <input
+            type="number"
+            id="goto-input"
+            min="1"
+            step="1"
+            placeholder="Page number"
+            autocomplete="off"
+          />
+          <div class="goto-hint">1 – <span id="goto-max">1</span></div>
+          <div class="goto-actions">
+            <button type="button" class="mcp-mini" onclick="closeGotoPage()">
+              Cancel
+            </button>
+            <button type="submit" class="mcp-mini">Go</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div
+      id="export-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Export"
+    >
+      <div class="export-modal">
+        <div class="sessions-head">
+          <span>Export</span>
+          <button
+            type="button"
+            class="sessions-close"
+            onclick="closeExportPanel()"
+            title="Close (Esc)"
+            aria-label="Close"
+          >
+            &times;
+          </button>
+        </div>
+        <div class="export-body">
+          <div class="export-row">
+            <span class="export-label">Format</span>
+            <div
+              class="export-formats"
+              role="radiogroup"
+              aria-label="Export format"
+            >
+              <button
+                type="button"
+                class="export-format active"
+                data-export-format="csv"
+                onclick="selectExportFormat('csv')"
+              >
+                CSV
+              </button>
+              <button
+                type="button"
+                class="export-format"
+                data-export-format="jsonl"
+                onclick="selectExportFormat('jsonl')"
+              >
+                JSON
+              </button>
+              <button
+                type="button"
+                class="export-format"
+                data-export-format="case_json"
+                onclick="selectExportFormat('case_json')"
+              >
+                Manifest
+              </button>
+            </div>
+          </div>
+
+          <div class="export-row" id="export-csv-options">
+            <span class="export-label">CSV separator</span>
+            <select id="export-delimiter">
+              <option value="comma" selected>Comma (,)</option>
+              <option value="semicolon">Semicolon (;)</option>
+              <option value="tab">Tab (⇥)</option>
+              <option value="pipe">Pipe (|)</option>
+            </select>
+          </div>
+
+          <label class="export-row export-check" id="export-xml-row">
+            <input type="checkbox" id="export-include-xml" />
+            Include raw XML (slower on large evidence)
+          </label>
+
+          <div class="export-row">
+            <span class="export-label">Scope</span>
+            <span class="export-scope" id="export-scope">—</span>
+          </div>
+
+          <div class="export-note">
+            Writes into the case directory. Evidence files are never copied or
+            modified.
+          </div>
+          <div class="export-status" id="export-status"></div>
+          <div class="export-actions">
+            <button type="button" class="mcp-mini" onclick="closeExportPanel()">
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="rail-btn export-run"
+              id="export-run"
+              onclick="runExport()"
+            >
+              Export
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div id="mcp-overlay" role="dialog" aria-modal="true" aria-label="MCP server">
       <div class="mcp-modal">
         <div class="sessions-head">

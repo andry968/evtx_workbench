@@ -4,7 +4,9 @@ native/target/
 .env
 .env.*
 !.env.example
-.opencode/
+.opencode/*
+!.opencode/skills/
+!.opencode/skills/**
 .freebuff/
 note.txt
 PLAN.md

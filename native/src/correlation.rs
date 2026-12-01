@@ -160,10 +160,7 @@ pub fn correlate(records: &[Record], window_seconds: i64, keys: &[String]) -> Ve
             idxs.sort_by_key(|&i| (records[i].ts.unwrap_or(0), i));
             for (position, &a) in idxs.iter().enumerate() {
                 for &b in idxs.iter().skip(position + 1) {
-                    let (ta, tb) = (
-                        records[a].ts.unwrap_or(0),
-                        records[b].ts.unwrap_or(0),
-                    );
+                    let (ta, tb) = (records[a].ts.unwrap_or(0), records[b].ts.unwrap_or(0));
                     if tb - ta > window {
                         break;
                     }
@@ -182,9 +179,7 @@ pub fn correlate(records: &[Record], window_seconds: i64, keys: &[String]) -> Ve
                             value: value.clone(),
                         },
                         delta_seconds: delta,
-                        reason: format!(
-                            "{key}={value} in both evidence, Δ={delta}s"
-                        ),
+                        reason: format!("{key}={value} in both evidence, Δ={delta}s"),
                         hypothesis: true,
                     });
                     if links.len() >= MAX_LINKS {

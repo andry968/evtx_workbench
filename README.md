@@ -12,11 +12,12 @@ Python, no desktop app — one Rust binary serves the API and a small static UI.
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
 the original XML, and **hand the same session to a local AI agent over MCP**.
 
-> **Status (M3):** forked from `evtx_viewer` at tag `v0.1.0` with an isolated
+> **Status (M5):** forked from `evtx_viewer` at tag `v0.1.0` with an isolated
 > identity (binary, config, port, MCP key). Path-only cases, the Welcome/case
-> manager, a multi-evidence workspace, a Findings view, a 4688/4689 process tree
-> and cross-evidence case correlation with pins are implemented. MCP case tools
-> and exports are planned for M4.
+> manager, a multi-evidence workspace, a Findings view, a 4688/4689 process tree,
+> cross-evidence case correlation with pins, MCP case tools/resources/prompts,
+> CSV/JSONL/case-JSON exports and an append-only audit log are implemented, with
+> a CI gate for fmt/clippy/tests/release. Tagging and publishing are manual.
 
 ---
 
@@ -30,7 +31,7 @@ directly in the browser:
 - **Narrow it** — one search box with structured filters, free text, negation, regex.
 - **Read one record** — normalized fields, EventData, and the original XML.
 - **Get help reading it** — an optional MCP server lets a local agent triage the
-  session with 9 read-only tools, a findings-rule engine, and an event-ID catalog.
+  session with 11 read-only tools, a findings-rule engine, and an event-ID catalog.
 
 Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting.
 
@@ -64,6 +65,10 @@ Built for blue-team triage, DFIR work, CTF/Sherlock practice, and threat hunting
   detail panel to filter by it, or jump to a `±5m` / `±30m` window.
 - **Logon sessions** — 4624/4634 paired by logon ID, with still-open sessions counted.
 - **CSV export** of everything matching the current filters, not just the page.
+- **Case export** — CSV or JSONL of the whole case (with `ts`, selected
+  EventData and notebook fields) plus a portable `case.json` manifest that keeps
+  pins, annotations and saved searches. Exports are written inside the case
+  directory; evidence files are never copied.
 - **MCP for Agents** — MCP server with bearer token, loopback-only,
   read-only tools, resources and prompts. See [docs/MCP.md](docs/MCP.md).
 - **Native speed** — a 125 MB, 195k-event log parses in ~6 s and filters in
@@ -100,8 +105,9 @@ EVTXWB_PORT=8080 ./run.sh    # another port
 > Do not run with `sudo`. The app only reads the `.evtx` files you point it at and
 > binds a local port. Environment variables are namespaced (`EVTXWB_ROOT`,
 > `EVTXWB_PORT`, `EVTXWB_MCP`, `EVTXWB_MCP_TOKEN`, `EVTXWB_MCP_ALLOW_REMOTE`,
-> `EVTXWB_EVIDENCE_ROOTS`) so the fast viewer cannot pick up this fork's settings
-> by accident.
+> `EVTXWB_EVIDENCE_ROOTS`, `EVTXWB_AUDIT_LOG`, `EVTXWB_MAX_CASES`,
+> `EVTXWB_MAX_EVIDENCE`, `EVTXWB_MAX_FILE`, `EVTXWB_TOTAL_BYTES`) so the fast
+> viewer cannot pick up this fork's settings by accident.
 
 Open <http://localhost:5001>, name a case, and paste the path of an `.evtx` file
 that already exists on this machine. Nothing is uploaded or copied: the case
@@ -135,13 +141,15 @@ directory by default, or whatever `EVTXWB_EVIDENCE_ROOTS` (colon-separated) /
    for the active evidence, flagging orphans and saying plainly when auditing
    was off.
 9. **Write it down** — star the record, add a note and tags, save the search.
-10. **Export** — CSV of the whole filtered result set (per evidence).
+10. **Export** — one **Export** button opens a small overlay: CSV (with a
+    selectable separator), JSONL, or the case manifest.
 11. **Close case** — returns to Welcome; the case and its evidence stay on disk.
 
 Shortcuts: `Alt+←/→` or `Alt+1…9` switch evidence, `Alt+A` toggles All evidence,
-`Alt+Z` switches UTC/local timestamps, `Alt+T` light/dark, `Alt+W` closes the
-case. Views: `Alt+E` events, `Alt+F` findings, `Alt+G` case flow, `Alt+P` process
-tree, with `Alt+J` / `Alt+K` moving through the finding cards.
+`←` / `→` move between pages, `G` or `Ctrl+G` jumps to a page. `Alt+Z` switches UTC/local
+timestamps, `Alt+T` light/dark, `Alt+W` closes the case. Views: `Alt+E` events,
+`Alt+F` findings, `Alt+G` case flow, `Alt+P` process tree, with `Alt+J` / `Alt+K`
+moving through the finding cards.
 
 ---
 
@@ -189,11 +197,11 @@ is only for a leaked token — it invalidates every connected agent.
 }
 ```
 
-An agent gets 9 read-only tools (search, findings, neighbours, logon pairs and
-per-user logons via `get_logons`, timeline and parse health via `get_summary`, …),
-session and catalog resources, and three guided prompts. Everything taken from
-the log is sanitised and marked `untrusted: true`, so it cannot pose as
-instructions.
+An agent gets 11 read-only tools (search, findings, neighbours, logon pairs and
+per-user logons via `get_logons`, timeline and parse health via `get_summary`,
+`process_tree`, cross-evidence `case_correlate`, …), session and case resources,
+and five guided prompts. Everything taken from the log is sanitised and marked
+`untrusted: true`, so it cannot pose as instructions.
 
 Full reference, security model and client snippets: [docs/MCP.md](docs/MCP.md).
 
@@ -208,6 +216,7 @@ Full reference, security model and client snippets: [docs/MCP.md](docs/MCP.md).
 | [docs/API.md](docs/API.md) | HTTP API: every endpoint, `/events` parameters, status and error shapes |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How parsing, indexing and filtering work, project layout, benchmarks, limitations |
 | [docs/CASE_FORMAT.md](docs/CASE_FORMAT.md) | `case.json` v1: fields, integrity states, quotas, what is not portable |
+| [docs/SECURITY.md](docs/SECURITY.md) | Threat model: CSRF, path-only evidence, permissions, audit, prompt injection, residual risk |
 
 ---
 

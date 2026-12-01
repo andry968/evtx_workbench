@@ -5,12 +5,14 @@
 //! from `tests/` without booting a server.
 
 pub mod annotation;
+pub mod audit;
 pub mod case;
 pub mod catalog;
 pub mod config;
 pub mod correlation;
 pub mod csvout;
 pub mod evidence;
+pub mod export;
 pub mod findings;
 pub mod identity;
 pub mod investigate;

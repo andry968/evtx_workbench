@@ -278,12 +278,25 @@ pub enum CaseError {
     NotFound(String),
     Invalid(String),
     /// The path resolved outside every configured evidence root.
-    OutsideAllowlist { path: String, roots: Vec<String> },
-    TooLarge { path: String, size: u64, cap: u64 },
+    OutsideAllowlist {
+        path: String,
+        roots: Vec<String>,
+    },
+    TooLarge {
+        path: String,
+        size: u64,
+        cap: u64,
+    },
     /// The file changed since it was added. Nothing is repaired automatically.
-    Tampered { expected: String, actual: String },
+    Tampered {
+        expected: String,
+        actual: String,
+    },
     /// A quota would be exceeded; nothing was evicted to make room.
-    Quota { limit: &'static str, detail: String },
+    Quota {
+        limit: &'static str,
+        detail: String,
+    },
     Schema(String),
     Io(String),
 }
@@ -337,6 +350,14 @@ impl CaseError {
         }
     }
 }
+
+impl std::fmt::Display for CaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for CaseError {}
 
 impl From<io::Error> for CaseError {
     fn from(e: io::Error) -> Self {
@@ -544,11 +565,7 @@ impl CaseStore {
                 created_at: manifest.created_at,
                 updated_at: manifest.updated_at,
                 evidence_count: manifest.evidence.len(),
-                evidence_labels: manifest
-                    .evidence
-                    .iter()
-                    .map(|e| e.label.clone())
-                    .collect(),
+                evidence_labels: manifest.evidence.iter().map(|e| e.label.clone()).collect(),
                 parse_status: worst_parse_status(&manifest),
             });
         }
@@ -587,12 +604,137 @@ impl CaseStore {
         self.save_locked(manifest)
     }
 
+    /// Writes an export file inside the case directory (`exports/`, 0700, file
+    /// 0600). Keeping exports under the case means deleting the case removes
+    /// them, and no caller can point an export at an evidence file.
+    pub fn write_export(
+        &self,
+        id: &str,
+        filename: &str,
+        body: &[u8],
+    ) -> Result<PathBuf, CaseError> {
+        let _guard = self.lock();
+        // Loading first proves the case exists and is readable.
+        let _ = self.load(id)?;
+        if filename.is_empty()
+            || filename.starts_with('.')
+            || !filename
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(CaseError::Invalid(
+                "export filename must be a plain file name".to_string(),
+            ));
+        }
+        let dir = self.case_dir(id)?.join("exports");
+        fs::create_dir_all(&dir)?;
+        set_mode(&dir, 0o700)?;
+        let path = dir.join(filename);
+        let tmp = dir.join(format!(".export-{}.tmp", uuid::Uuid::new_v4()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(body)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, &path)?;
+        set_mode(&path, 0o600)?;
+        Ok(path)
+    }
+
+    /// Imports a case manifest produced by an export. The caller has already
+    /// checked evidence paths against the allowlist; this validates the parts
+    /// the manifest owns: a UUID id that is free, schema v1, unique evidence
+    /// ids, and references that point at evidence in the same manifest.
+    pub fn import(&self, mut manifest: CaseManifest) -> Result<CaseManifest, CaseError> {
+        let _guard = self.lock();
+        if !valid_case_id(&manifest.case_id) {
+            return Err(CaseError::Schema(
+                "imported case_id is not a UUID".to_string(),
+            ));
+        }
+        if manifest.schema_version != SCHEMA_VERSION {
+            return Err(CaseError::Schema(format!(
+                "unsupported case schema_version {}",
+                manifest.schema_version
+            )));
+        }
+        let dir = self.case_dir(&manifest.case_id)?;
+        if dir.join(MANIFEST).exists() {
+            return Err(CaseError::Quota {
+                limit: "case_id",
+                detail: format!(
+                    "case {} already exists; import as a copy is not supported",
+                    manifest.case_id
+                ),
+            });
+        }
+        if manifest.evidence.len() > self.quotas.max_evidence {
+            return Err(CaseError::Quota {
+                limit: "max_evidence",
+                detail: format!(
+                    "{} evidence files in the imported case, limit {} (EVTXWB_MAX_EVIDENCE)",
+                    manifest.evidence.len(),
+                    self.quotas.max_evidence
+                ),
+            });
+        }
+        let mut seen = std::collections::HashSet::new();
+        for ev in &manifest.evidence {
+            if ev.id.trim().is_empty() || !seen.insert(ev.id.clone()) {
+                return Err(CaseError::Schema(format!(
+                    "imported evidence id {:?} is empty or duplicated",
+                    ev.id
+                )));
+            }
+            if !Path::new(&ev.path).is_absolute() {
+                return Err(CaseError::Schema(format!(
+                    "imported evidence path {:?} is not absolute",
+                    ev.path
+                )));
+            }
+        }
+        // Pins and annotations must reference evidence of this case. A foreign
+        // manifest cannot create a link to an arbitrary session id.
+        manifest
+            .annotations
+            .retain(|a| a.record_id > 0 && manifest.evidence.iter().any(|e| e.id == a.session_id));
+        manifest.pinned_links.retain(|link| {
+            link.from.record_id > 0
+                && link.to.record_id > 0
+                && manifest
+                    .evidence
+                    .iter()
+                    .any(|e| e.id == link.from.session_id)
+                && manifest.evidence.iter().any(|e| e.id == link.to.session_id)
+        });
+        manifest
+            .ui_state
+            .open_tabs
+            .retain(|tab| manifest.evidence.iter().any(|e| &e.id == tab));
+        if !manifest
+            .evidence
+            .iter()
+            .any(|e| e.id == manifest.ui_state.active_tab)
+        {
+            manifest.ui_state.active_tab.clear();
+        }
+        manifest.touch();
+        manifest.normalize();
+        self.save_locked(&manifest)?;
+        Ok(manifest)
+    }
+
     fn save_locked(&self, manifest: &CaseManifest) -> Result<(), CaseError> {
         let dir = self.case_dir(&manifest.case_id)?;
         fs::create_dir_all(&dir)?;
         set_mode(&dir, 0o700)?;
-        let body = serde_json::to_vec_pretty(manifest)
-            .map_err(|e| CaseError::Io(e.to_string()))?;
+        let body = serde_json::to_vec_pretty(manifest).map_err(|e| CaseError::Io(e.to_string()))?;
         write_atomic(&dir.join(MANIFEST), &body)?;
         Ok(())
     }
@@ -652,9 +794,9 @@ impl CaseStore {
             return Err(CaseError::NotFound(format!("evidence {eid}")));
         }
         manifest.annotations.retain(|a| a.session_id != eid);
-        manifest.pinned_links.retain(|l| {
-            l.from.session_id != eid && l.to.session_id != eid
-        });
+        manifest
+            .pinned_links
+            .retain(|l| l.from.session_id != eid && l.to.session_id != eid);
         manifest.ui_state.open_tabs.retain(|tab| tab != eid);
         if manifest.ui_state.active_tab == eid {
             manifest.ui_state.active_tab.clear();
@@ -696,7 +838,11 @@ impl CaseStore {
     ) -> Result<CaseManifest, CaseError> {
         let _guard = self.lock();
         let mut manifest = self.load(id)?;
-        if !manifest.evidence.iter().any(|e| e.id == annotation.session_id) {
+        if !manifest
+            .evidence
+            .iter()
+            .any(|e| e.id == annotation.session_id)
+        {
             return Err(CaseError::NotFound(format!(
                 "evidence {} is not in this case",
                 annotation.session_id
@@ -731,7 +877,9 @@ impl CaseStore {
         }
         let filter = clip(&sanitize::clean(filter.trim()), 2_000);
         if filter.is_empty() {
-            return Err(CaseError::Invalid("saved search needs a filter".to_string()));
+            return Err(CaseError::Invalid(
+                "saved search needs a filter".to_string(),
+            ));
         }
         if manifest.saved_searches.len() >= MAX_SAVED_SEARCHES
             && !manifest.saved_searches.iter().any(|s| s.name == name)
@@ -763,11 +911,7 @@ impl CaseStore {
     }
 
     /// Deletes one saved search by name.
-    pub fn remove_saved_search(
-        &self,
-        id: &str,
-        name: &str,
-    ) -> Result<CaseManifest, CaseError> {
+    pub fn remove_saved_search(&self, id: &str, name: &str) -> Result<CaseManifest, CaseError> {
         let _guard = self.lock();
         let mut manifest = self.load(id)?;
         let before = manifest.saved_searches.len();
@@ -810,9 +954,7 @@ impl CaseStore {
         if manifest.pinned_links.len() >= MAX_PINNED_LINKS {
             return Err(CaseError::Quota {
                 limit: "max_pinned_links",
-                detail: format!(
-                    "{MAX_PINNED_LINKS} pins already stored in this case"
-                ),
+                detail: format!("{MAX_PINNED_LINKS} pins already stored in this case"),
             });
         }
         manifest.pinned_links.push(link);
@@ -860,15 +1002,12 @@ impl CaseStore {
                 .filter(|tab| manifest.evidence.iter().any(|e| &e.id == tab))
                 .take(64)
                 .collect();
-            manifest.ui_state.active_tab = if manifest
-                .evidence
-                .iter()
-                .any(|e| e.id == ui.active_tab)
-            {
-                ui.active_tab
-            } else {
-                String::new()
-            };
+            manifest.ui_state.active_tab =
+                if manifest.evidence.iter().any(|e| e.id == ui.active_tab) {
+                    ui.active_tab
+                } else {
+                    String::new()
+                };
         }
         for (eid, label) in patch.labels {
             let Some(ev) = manifest.evidence.iter_mut().find(|e| e.id == eid) else {
@@ -876,7 +1015,9 @@ impl CaseStore {
             };
             let label = clip(&sanitize::clean(label.trim()), MAX_LABEL);
             if label.is_empty() {
-                return Err(CaseError::Invalid("evidence label cannot be empty".to_string()));
+                return Err(CaseError::Invalid(
+                    "evidence label cannot be empty".to_string(),
+                ));
             }
             ev.label = label;
         }
@@ -947,7 +1088,14 @@ pub struct CasePatch {
 fn worst_parse_status(manifest: &CaseManifest) -> String {
     // Worst first: one broken evidence file makes the case's status broken, so
     // the Open-case list never shows a green row over a TAMPER.
-    const ORDER: [&str; 6] = ["error", "tampered", "untrusted_path", "missing", "parsing", "pending"];
+    const ORDER: [&str; 6] = [
+        "error",
+        "tampered",
+        "untrusted_path",
+        "missing",
+        "parsing",
+        "pending",
+    ];
     let present = |want: &str| manifest.evidence.iter().any(|e| e.parse.status == want);
     for status in ORDER {
         if present(status) {
@@ -1073,7 +1221,11 @@ mod tests {
     #[test]
     fn an_unknown_or_missing_schema_version_is_refused_with_a_clear_message() {
         let err = from_value(serde_json::json!({ "case_id": "x" })).unwrap_err();
-        assert!(err.message().contains("schema_version"), "{}", err.message());
+        assert!(
+            err.message().contains("schema_version"),
+            "{}",
+            err.message()
+        );
 
         let err = from_value(serde_json::json!({
             "schema_version": 99,
@@ -1171,7 +1323,10 @@ mod tests {
         assert!(updated.updated_at >= manifest.updated_at);
 
         store.delete(&manifest.case_id).unwrap();
-        assert_eq!(store.load(&manifest.case_id).unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(
+            store.load(&manifest.case_id).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
         assert_eq!(store.list().unwrap().len(), 0);
 
         fs::remove_dir_all(&dir).unwrap();
@@ -1270,7 +1425,9 @@ mod tests {
         assert_eq!(after.evidence[0].id, keep_id);
         assert!(after.annotations.is_empty());
 
-        let err = store.remove_evidence(&manifest.case_id, &first_id).unwrap_err();
+        let err = store
+            .remove_evidence(&manifest.case_id, &first_id)
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::NotFound);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -1296,7 +1453,11 @@ mod tests {
             .upsert_annotation(
                 &manifest.case_id,
                 Annotation {
-                    session_id: manifest.evidence.first().map(|e| e.id.clone()).unwrap_or_default(),
+                    session_id: manifest
+                        .evidence
+                        .first()
+                        .map(|e| e.id.clone())
+                        .unwrap_or_default(),
                     record_id: 0,
                     starred: true,
                     ..Default::default()

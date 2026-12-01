@@ -83,7 +83,10 @@ mod tests {
         let mut list = Vec::new();
         assert!(upsert(&mut list, note(1, "first")));
         assert_eq!(list.len(), 1);
-        assert!(!upsert(&mut list, note(1, "first")), "identical write is a no-op");
+        assert!(
+            !upsert(&mut list, note(1, "first")),
+            "identical write is a no-op"
+        );
         assert!(upsert(&mut list, note(1, "second")));
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].note, "second");

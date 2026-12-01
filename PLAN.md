@@ -2,7 +2,7 @@
 
 > Diperbarui 2026-11-28 — **revisi alur path-only, Welcome, dan Alur Kasus**.
 > Bahasa: Indonesia.
-> **Status:** repo sudah dibuat dan M0 selesai serta sudah di-push. M1–M5 **belum** dikerjakan.
+> **Status:** repo sudah dibuat dan M0 selesai serta sudah di-push. M1–M5 **selesai** (M4/M5 lihat §19–§20); tersisa commit/push manual oleh user.
 > Dokumen ini menggantikan inventaris jalur Pro di `evtx_viewer/PLAN.md §3`; viewer cepat tidak diubah.
 > `PLAN.md` diabaikan oleh `.gitignore` warisan upstream — agar tracked, pakai `git add -f PLAN.md`.
 
@@ -342,8 +342,8 @@ Delete case memerlukan konfirmasi UI; server tetap menerapkan aturan "jangan hap
 | **M2a — Welcome & case manager** (1–2 hari) | Logo + Welcome, form New case, daftar Open case, Delete dengan konfirmasi, state Parsing, Close case | Alur Welcome → Create → Parsing → workspace lolos di browser; Delete konfirmasi dan file evidence tetap ada | **Selesai** — lihat §17 |
 | **M2b — Workspace** (2–3 hari) | Tab evidence, rightbar, lintas-search, timeline gabungan, notebook, light theme, keyboard nav, timezone | Refresh tidak hilang konteks; pivot user/IP lintas 4 evidence; timestamp berlabel UTC/lokal | **Selesai** — lihat §17 |
 | **M3 — Findings, tree & Alur Kasus** (3–4 hari) | Rule JSON baru, Findings UI, process tree, korelasi timeline + alasan + pin | Output UI == `find_findings`; tree benar pada PID reuse/orphan; korelasi chain 3 evidence tampil dengan alasan dan klik lompat ke record; label hipotesis | **Selesai** — lihat §18 |
-| **M4 — MCP & export** (1–2 hari) | `process_tree`, `case_correlate`, resource case, prompt, CSV/JSONL/case JSON, sanitizer, skill | Agent menyelesaikan investigasi lintas evidence tanpa dump raw; export memuat pinned links + EventData + ts | Belum mulai |
-| **M5 — Hardening & rilis** (1 hari) | CSRF, permission, audit, CI, docs, tag rilis | `doctor` hijau; negatif test lolos; artifact linux-x64 | Belum mulai |
+| **M4 — MCP & export** (1–2 hari) | `process_tree`, `case_correlate`, resource case, prompt, CSV/JSONL/case JSON, sanitizer, skill | Agent menyelesaikan investigasi lintas evidence tanpa dump raw; export memuat pinned links + EventData + ts | **Selesai** — lihat §19 |
+| **M5 — Hardening & rilis** (1 hari) | CSRF, permission, audit, CI, docs, tag rilis | `doctor` hijau; negatif test lolos; artifact linux-x64 | **Selesai (kode + CI)** — lihat §20; tag/push menunggu user |
 
 Urutan: **M1 → M2a → M2b → M3 → M4 → M5**. Setiap milestone di-commit terpisah; push dilakukan manual oleh user.
 
@@ -675,3 +675,150 @@ sebelum M3 dimulai.
   sama sebagai evidence kedua (14 link `user=IEUser`), lalu salinan dihapus.
   Ini menguji join + pin, bukan cerita lintas host yang realistis.
 - Belum ada ekspor yang menyertakan pinned links; itu bagian M4.
+
+---
+
+## 19. M4 — catatan implementasi
+
+### 19.1 Yang dibangun
+
+- **MCP case context.** `EvtxMcp` sekarang menerima `Arc<CaseStore>`; `Envelope`
+  punya `case_id` opsional. Tool count naik 9 → 11, prompt 3 → 5.
+- **`process_tree`** (`session_id`): membungkus `proctree::build`, envelope
+  `total/returned/truncated`; `available:false` + `note` saat tidak ada 4688.
+- **`case_correlate`** (`case_id`, optional `keys`, `window_seconds`,
+  `session_ids`, `filters`): memuat manifest, memakai sesi live per evidence,
+  melewati record tanpa `ts`, menjalankan `correlation::correlate` yang sama
+  dengan HTTP, dan mengembalikan status/kontribusi setiap evidence. Semua link
+  `hypothesis:true`, cap 200.
+- **Resource case:** `evtx://cases`, `evtx://case/{id}/manifest`,
+  `evtx://case/{id}/annotations`, `evtx://case/{id}/pinned-links`. Case yang
+  tidak ada → `-32002`; id bukan UUID → `-32602`; URI asing → `-32002`.
+- **Prompt:** `investigate_case` (manifest → findings per evidence → korelasi →
+  tree → notebook/pin) dan `build_report` (verifikasi ulang record, ATT&CK dari
+  rule, caveat).
+- **Export module** (`native/src/export.rs`):
+  - CSV 23 kolom: 9 kolom lama + `ts` + `user`, `ip`, `logon_type`,
+    `process_name`, `command_line` + `starred`, `tags`, `note` + `raw_xml`,
+    `raw_xml_error`.
+  - JSONL satu objek per event, `data` urut dokumen, annotation opsional.
+  - `case_json` = manifest penuh (evidence/hash/parse, annotations, saved
+    searches, pinned links).
+  - `POST /api/cases/{id}/export` menulis ke
+    `cases/<id>/exports/` (dir `0700`, file `0600`, atomic rename) dan
+    mengembalikan path + bytes + jumlah event. Nama file dibuat server; format
+    asing → `400`; tidak pernah menyalin evidence.
+- **CSV per sesi** (`/export/{id}`) memakai renderer yang sama, jadi kolomnya
+  identik dan annotation case ikut bila record sudah di-star.
+- **CSRF hardening tambahan:** `Sec-Fetch-Site: cross-site|same-site` ditolak
+  walaupun `Origin` tidak dikirim.
+- **Audit** (`native/src/audit.rs`): JSONL append-only, `0600`, parent `0700`,
+  `EVTXWB_AUDIT_LOG` untuk override. Mencatat case create/update/open/close/
+  delete/import, evidence add/remove/verify (termasuk TAMPER), annotation, saved
+  search, pin, export, dan lifecycle MCP enable/disable/rotate/reveal. Tidak ada
+  teks log yang disalin.
+- **UI:** rail Export dengan tombol Case CSV / Case JSONL / Case manifest;
+  status menampilkan path hasil, bukan isi file.
+
+### 19.2 Checklist M4
+
+- [x] `process_tree` MCP + envelope + `available:false` note
+- [x] `case_correlate` MCP lintas evidence + `filters` + status per evidence
+- [x] Resource `evtx://cases` + 3 template case
+- [x] Prompt `investigate_case` + `build_report`; `PROMPT_COUNT=5`
+- [x] CSV 23 kolom dengan `ts` + EventData pilihan + pin/annotation
+- [x] JSONL + `case_json` round-trip annotations/saved searches/pins
+- [x] Export ditulis di case dir, path-only, `0700/0600`, atomic
+- [x] UI export case + status path
+- [x] Docs: `docs/API.md` (endpoint + format), `docs/MCP.md` (11 tools,
+  6 template, 5 prompt, 16 rule), `docs/CASE_FORMAT.md` (`exports/`),
+  `README.md`, skill `.opencode/skills/evtx-workbench/SKILL.md`
+- [x] Test baru: 2 export endpoint (CSV annotations/pins, JSONL + format
+  invalid), 1 audit integration, 1 export→delete→import round-trip; total
+  **159 hijau, 1 ignored**
+- [x] Bukti live HTTP: create → add evidence → merged events 22 → export
+  CSV/JSONL/case_json (`pins 1`, `annotations 1`) → bad format 400 → delete
+  mempertahankan evidence
+- [x] Bukti live MCP: initialize, `tools/list` 11 (semua `readOnlyHint`),
+  `resources/list`, 6 template, 5 prompt; semua 11 tool dipanggil;
+  `case_correlate` 93–97 link pada dua salinan fixture; 4 resource case dibaca;
+  tanpa token 401, token salah 401, Origin asing 403
+- [x] Bukti browser CDP: open case → 18 baris → Findings control → klik Export
+  Case CSV → file 36 event, header `session_id,label,event_id,…,ts,…`,
+  **0 error konsol**
+
+### 19.3 Batasan M4 (jujur)
+
+- Tetap **tidak ada fixture 4688**, jadi `process_tree` berisi hanya diuji lewat
+  4 unit test sintetis; live smoke menguji jalur `available:false`.
+- Korelasi live memakai dua salinan fixture yang sama (93–97 link), bukan cerita
+  lintas host nyata; join + window + pin sudah terbukti, realismenya belum.
+- `include_xml:true` pada export besar belum diuji beban; setiap record dibaca
+  ulang dari chunk aslinya.
+
+---
+
+## 20. M5 — catatan implementasi
+
+### 20.1 Yang dibangun
+
+- **Audit** lengkap dan ter-wire (lihat §19.1); test memastikan file `0600`,
+  tidak memuat teks note/log, dan `export.case` mencatat case id + event count.
+- **CSRF:** semua write (case, evidence, annotation, saved search, pin, export,
+  import, MCP control) memakai `write_denied()` = Origin check + Sec-Fetch-Site.
+- **Permissions/atomic:** case root `0700`, manifest/export/audit `0600`, tulis
+  via temp + rename.
+- **CI** `.github/workflows/ci.yml`: fmt check, clippy `-D warnings`, test,
+  `node --check`, `./run.sh doctor`, release build, artifact
+  `evtx-workbench-linux-x64` + SHA-256.
+- **Docs:** `docs/SECURITY.md` (model, CSRF, path-only, import, prompt
+  injection, token, audit, non-goals/residual risk), update README/API/MCP/
+  CASE_FORMAT, skill OpenCode.
+- **Formatting:** `cargo fmt --all` diterapkan ke seluruh crate agar CI fmt
+  gate hijau.
+
+### 20.2 Checklist M5
+
+- [x] Audit log append-only + test permission/isi
+- [x] Audit untuk TAMPER (evidence.verify), kuota/penolakan (result `rejected`),
+  delete, export, MCP lifecycle
+- [x] CSRF Origin + Sec-Fetch-Site pada semua write (test negatif live 403)
+- [x] `docs/SECURITY.md`
+- [x] CI linux-x64 + artifact + checksum
+- [x] `cargo fmt --check`, clippy `-D warnings`, `cargo test`, `node --check`
+- [x] `./run.sh doctor` hijau: binary/config/case dir/port 5001/MCP key
+  `evtx-workbench`, case dir `0700`
+- [x] Release build `native/target/release/evtx-workbench`
+- [ ] **Tag rilis + push** — menunggu user (§10: push manual)
+
+### 20.3 Verifikasi akhir (2026-11-30)
+
+```
+cargo test --offline       159 passed, 0 failed, 1 ignored
+cargo clippy --all-targets -D warnings   clean
+cargo fmt --all -- --check               clean
+node --check src/app.js                   OK
+cargo build --release --offline           OK (~3m50s)
+./run.sh doctor                           OK
+```
+
+Live smoke (release binary, port 5197, HOME/XDG terisolasi):
+
+- HTTP: 201 create, 18+4 event parse, merged 22, findings 0, correlate 200,
+  annotation/pin 200, export CSV 22/JSONL 22/case_json 22 (pins 1,
+  annotations 1), bad format 400, process tree `available:false`,
+  delete `evidence_files_deleted: 0`, evidence masih ada, audit 10 baris.
+- MCP: initialize + initialized, 11 tool (all read-only), 3 resource + 6
+  template, 5 prompt; panggilan semua tool; `case_correlate` 93 link window
+  default, 97 window 86 400 s; resource case terbaca; error path `-32602` /
+  `-32002` benar; 401/401/403 untuk token/Origin.
+- Browser (Chrome headless CDP): welcome memuat daftar case, open case → 18
+  baris, klik Export Case CSV → file 12 525 byte / 36 event dengan header `ts`,
+  0 console error.
+
+### 20.4 Sisa pekerjaan user
+
+1. Review diff dan commit per milestone (M4, M5) — PLAN tidak di-track
+   (`.gitignore`), jadi keputusan commit PLAN ada di user.
+2. Push ke `origin` dan buat tag rilis workbench (mis. `v0.1.1-workbench`).
+3. Jalankan CI di GitHub; artifact linux-x64 akan diunggah.

@@ -10,8 +10,8 @@
 //! never deleted.
 
 use evtx_workbench::{
-    case, catalog, config, correlation, csvout, evidence, findings, identity, logon, mcp, model,
-    parse, proctree, query,
+    audit, case, catalog, config, correlation, evidence, export, findings, identity, logon, mcp,
+    model, parse, proctree, query,
 };
 
 use std::cmp::Ordering;
@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -47,6 +48,7 @@ struct AppState {
     catalog: &'static catalog::Catalog,
     cases: Arc<case::CaseStore>,
     allowlist: Arc<evidence::Allowlist>,
+    audit: Arc<audit::AuditLog>,
 }
 
 // ---------------------------------------------------------------------------
@@ -253,33 +255,35 @@ fn case_out(state: &AppState, manifest: case::CaseManifest) -> CaseOut {
     let live = manifest
         .evidence
         .iter()
-        .map(|ev| match state.sessions.read().unwrap().get(&ev.id).cloned() {
-            Some(session) => {
-                let st = session.state.read().unwrap();
-                EvidenceLive {
-                    id: ev.id.clone(),
-                    status: match st.status {
-                        Status::Parsing => "parsing".to_string(),
-                        Status::Done => "ready".to_string(),
-                        Status::Error => "error".to_string(),
-                    },
-                    percent: st.percent,
-                    parsed: st.parsed,
-                    total: st.data.as_ref().map(|d| d.len()).unwrap_or(0),
-                    phase: st.phase,
-                    error: st.error.clone(),
+        .map(
+            |ev| match state.sessions.read().unwrap().get(&ev.id).cloned() {
+                Some(session) => {
+                    let st = session.state.read().unwrap();
+                    EvidenceLive {
+                        id: ev.id.clone(),
+                        status: match st.status {
+                            Status::Parsing => "parsing".to_string(),
+                            Status::Done => "ready".to_string(),
+                            Status::Error => "error".to_string(),
+                        },
+                        percent: st.percent,
+                        parsed: st.parsed,
+                        total: st.data.as_ref().map(|d| d.len()).unwrap_or(0),
+                        phase: st.phase,
+                        error: st.error.clone(),
+                    }
                 }
-            }
-            None => EvidenceLive {
-                id: ev.id.clone(),
-                status: ev.parse.status.clone(),
-                percent: None,
-                parsed: ev.parse.events,
-                total: 0,
-                phase: "idle",
-                error: String::new(),
+                None => EvidenceLive {
+                    id: ev.id.clone(),
+                    status: ev.parse.status.clone(),
+                    percent: None,
+                    parsed: ev.parse.events,
+                    total: 0,
+                    phase: "idle",
+                    error: String::new(),
+                },
             },
-        })
+        )
         .collect();
     CaseOut {
         manifest,
@@ -295,6 +299,43 @@ fn cross_origin(state: &AppState, headers: &HeaderMap) -> bool {
     !state.mcp.origin_allowed(headers)
 }
 
+/// A browser that says it is cross-site must never write, even if it omits
+/// `Origin`. Native clients do not send `Sec-Fetch-Site` and are unaffected.
+fn cross_site_fetch(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            v == "cross-site" || v == "same-site"
+        })
+        .unwrap_or(false)
+}
+
+fn write_denied(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+    if cross_origin(state, headers) || cross_site_fetch(headers) {
+        Some(forbidden_origin())
+    } else {
+        None
+    }
+}
+
+fn audit_case(state: &AppState, action: &str, result: &str, manifest: &case::CaseManifest) {
+    let mut entry = audit::entry(action, result);
+    entry.case_id = Some(manifest.case_id.clone());
+    entry.events = Some(manifest.evidence.iter().map(|e| e.parse.events).sum());
+    state.audit.record(entry);
+}
+
+fn audit_error(state: &AppState, action: &str, error: &case::CaseError) {
+    let mut entry = audit::entry(action, "rejected");
+    if let case::CaseError::Tampered { .. } = error {
+        entry.result = "tampered".to_string();
+    }
+    entry.detail = Some(error.to_string());
+    state.audit.record(entry);
+}
+
 /// Validates the path, hashes the file and stores the reference. Blocking work:
 /// the caller wraps it in `spawn_blocking`.
 fn prepare_evidence(
@@ -304,8 +345,9 @@ fn prepare_evidence(
     allowlist: &evidence::Allowlist,
 ) -> Result<case::EvidenceRef, case::CaseError> {
     let valid = evidence::validate(raw_path, allowlist, store.quotas().max_file_bytes)?;
-    let sha256 = evidence::sha256_file(&valid.path)
-        .map_err(|e| case::CaseError::Invalid(format!("cannot hash {}: {e}", valid.path.display())))?;
+    let sha256 = evidence::sha256_file(&valid.path).map_err(|e| {
+        case::CaseError::Invalid(format!("cannot hash {}: {e}", valid.path.display()))
+    })?;
     let label = if label.trim().is_empty() {
         valid.original_name.clone()
     } else {
@@ -328,39 +370,51 @@ async fn create_case(
     headers: HeaderMap,
     Json(body): Json<NewCaseBody>,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
+    let started = Instant::now();
     let title = body.title;
     let path = body.path;
     let label = body.label;
+    let audit_path = path.clone();
     let store = Arc::clone(&state.cases);
     let allowlist = Arc::clone(&state.allowlist);
 
-    let prepared = tokio::task::spawn_blocking(move || -> Result<case::CaseManifest, case::CaseError> {
-        let ev = prepare_evidence(&path, &label, &store, &allowlist)?;
-        let manifest = store.create(&title)?;
-        match store.add_evidence(&manifest.case_id, ev) {
-            Ok(manifest) => Ok(manifest),
-            Err(e) => {
-                // Never leave a half-made case behind: if the evidence could
-                // not be attached, the manifest goes too.
-                let _ = store.delete(&manifest.case_id);
-                Err(e)
+    let prepared =
+        tokio::task::spawn_blocking(move || -> Result<case::CaseManifest, case::CaseError> {
+            let ev = prepare_evidence(&path, &label, &store, &allowlist)?;
+            let manifest = store.create(&title)?;
+            match store.add_evidence(&manifest.case_id, ev) {
+                Ok(manifest) => Ok(manifest),
+                Err(e) => {
+                    // Never leave a half-made case behind: if the evidence could
+                    // not be attached, the manifest goes too.
+                    let _ = store.delete(&manifest.case_id);
+                    Err(e)
+                }
             }
-        }
-    })
-    .await;
+        })
+        .await;
 
     let manifest = match prepared {
         Ok(Ok(manifest)) => manifest,
-        Ok(Err(e)) => return case_err(e),
+        Ok(Err(e)) => {
+            audit_error(&state, "case.create", &e);
+            return case_err(e);
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
     for ev in &manifest.evidence {
         start_evidence(&state, &manifest.case_id, ev);
     }
+    let mut entry = audit::entry("case.create", "ok");
+    entry.case_id = Some(manifest.case_id.clone());
+    entry.path = Some(audit_path);
+    entry.events = Some(0);
+    entry.duration_ms = Some(started.elapsed().as_millis() as u64);
+    state.audit.record(entry);
     (StatusCode::CREATED, Json(case_out(&state, manifest))).into_response()
 }
 
@@ -391,8 +445,8 @@ async fn update_case(
     headers: HeaderMap,
     Json(patch): Json<case::CasePatch>,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     match state.cases.update(&id, patch) {
         Ok(manifest) => {
@@ -405,9 +459,13 @@ async fn update_case(
                 }
             }
             drop(sessions);
+            audit_case(&state, "case.update", "ok", &manifest);
             Json(case_out(&state, manifest)).into_response()
         }
-        Err(e) => case_err(e),
+        Err(e) => {
+            audit_error(&state, "case.update", &e);
+            case_err(e)
+        }
     }
 }
 
@@ -418,20 +476,26 @@ async fn delete_case(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     let manifest = match state.cases.load(&id) {
         Ok(manifest) => manifest,
-        Err(e) => return case_err(e),
+        Err(e) => {
+            audit_error(&state, "case.delete", &e);
+            return case_err(e);
+        }
     };
     if let Err(e) = state.cases.delete(&id) {
+        audit_error(&state, "case.delete", &e);
         return case_err(e);
     }
     let mut sessions = state.sessions.write().unwrap();
     for ev in &manifest.evidence {
         sessions.remove(&ev.id);
     }
+    drop(sessions);
+    audit_case(&state, "case.delete", "ok", &manifest);
     Json(json!({
         "deleted": id,
         "evidence_files_deleted": 0,
@@ -447,9 +511,10 @@ async fn open_case(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
+    let started = Instant::now();
     let manifest = match state.cases.load(&id) {
         Ok(manifest) => manifest,
         Err(e) => return case_err(e),
@@ -492,6 +557,12 @@ async fn open_case(
             // Drop a stale session: it would serve bytes the hash no longer
             // matches. The status stays in the manifest so the UI can explain.
             state.sessions.write().unwrap().remove(&ev.id);
+            let mut entry = audit::entry("evidence.verify", integrity.as_str());
+            entry.case_id = Some(id.clone());
+            entry.evidence_id = Some(ev.id.clone());
+            entry.path = Some(ev.path.clone());
+            entry.detail = Some(integrity.detail());
+            state.audit.record(entry);
             continue;
         }
         let already_loaded = state
@@ -508,7 +579,14 @@ async fn open_case(
     }
 
     match state.cases.load(&id) {
-        Ok(manifest) => Json(case_out(&state, manifest)).into_response(),
+        Ok(manifest) => {
+            let mut entry = audit::entry("case.open", "ok");
+            entry.case_id = Some(manifest.case_id.clone());
+            entry.events = Some(manifest.evidence.iter().map(|e| e.parse.events).sum());
+            entry.duration_ms = Some(started.elapsed().as_millis() as u64);
+            state.audit.record(entry);
+            Json(case_out(&state, manifest)).into_response()
+        }
         Err(e) => case_err(e),
     }
 }
@@ -519,8 +597,8 @@ async fn close_case(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     let manifest = match state.cases.load(&id) {
         Ok(manifest) => manifest,
@@ -530,6 +608,8 @@ async fn close_case(
     for ev in &manifest.evidence {
         sessions.remove(&ev.id);
     }
+    drop(sessions);
+    audit_case(&state, "case.close", "ok", &manifest);
     Json(json!({ "closed": id, "evidence_count": manifest.evidence.len() })).into_response()
 }
 
@@ -539,9 +619,10 @@ async fn add_evidence(
     headers: HeaderMap,
     Json(body): Json<NewEvidenceBody>,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
+    let started = Instant::now();
     if let Err(e) = state.cases.load(&id) {
         return case_err(e);
     }
@@ -549,6 +630,7 @@ async fn add_evidence(
     let store = Arc::clone(&state.cases);
     let allowlist = Arc::clone(&state.allowlist);
     let case_id = id.clone();
+    let audit_path = body.path.clone();
     let prepared = tokio::task::spawn_blocking(move || {
         let ev = prepare_evidence(&body.path, &body.label, &store, &allowlist)?;
         store.add_evidence(&case_id, ev)
@@ -557,11 +639,25 @@ async fn add_evidence(
 
     let manifest = match prepared {
         Ok(Ok(manifest)) => manifest,
-        Ok(Err(e)) => return case_err(e),
+        Ok(Err(e)) => {
+            let mut entry = audit::entry("evidence.add", "rejected");
+            entry.case_id = Some(id);
+            entry.path = Some(audit_path);
+            entry.detail = Some(e.to_string());
+            state.audit.record(entry);
+            return case_err(e);
+        }
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     if let Some(ev) = manifest.evidence.last() {
         start_evidence(&state, &id, ev);
+        let mut entry = audit::entry("evidence.add", "ok");
+        entry.case_id = Some(id.clone());
+        entry.evidence_id = Some(ev.id.clone());
+        entry.path = Some(ev.path.clone());
+        entry.events = Some(0);
+        entry.duration_ms = Some(started.elapsed().as_millis() as u64);
+        state.audit.record(entry);
     }
     (StatusCode::CREATED, Json(case_out(&state, manifest))).into_response()
 }
@@ -572,8 +668,8 @@ async fn remove_evidence(
     Path((id, eid)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     let manifest = match state.cases.load(&id) {
         Ok(manifest) => manifest,
@@ -585,6 +681,11 @@ async fn remove_evidence(
     match state.cases.remove_evidence(&id, &eid) {
         Ok(manifest) => {
             state.sessions.write().unwrap().remove(&eid);
+            let mut entry = audit::entry("evidence.remove", "ok");
+            entry.case_id = Some(id.clone());
+            entry.evidence_id = Some(eid.clone());
+            entry.path = Some(ev.path.clone());
+            state.audit.record(entry);
             Json(json!({
                 "removed": eid,
                 "file_deleted": false,
@@ -593,7 +694,10 @@ async fn remove_evidence(
             }))
             .into_response()
         }
-        Err(e) => case_err(e),
+        Err(e) => {
+            audit_error(&state, "evidence.remove", &e);
+            case_err(e)
+        }
     }
 }
 
@@ -856,13 +960,11 @@ async fn case_overview(State(state): State<AppState>, Path(id): Path<String>) ->
         total += data.len();
         errors += data.errors;
         for (level, count) in &data.level_counts {
-            for (slot, name) in counts.iter_mut().zip([
-                "Critical",
-                "Error",
-                "Warning",
-                "Information",
-                "Verbose",
-            ]) {
+            for (slot, name) in
+                counts
+                    .iter_mut()
+                    .zip(["Critical", "Error", "Warning", "Information", "Verbose"])
+            {
                 if level == name {
                     *slot += count;
                 }
@@ -871,15 +973,9 @@ async fn case_overview(State(state): State<AppState>, Path(id): Path<String>) ->
     }
 
     let mut level_counts = serde_json::Map::new();
-    for (name, count) in [
-        "Critical",
-        "Error",
-        "Warning",
-        "Information",
-        "Verbose",
-    ]
-    .iter()
-    .zip(counts)
+    for (name, count) in ["Critical", "Error", "Warning", "Information", "Verbose"]
+        .iter()
+        .zip(counts)
     {
         level_counts.insert((*name).to_string(), json!(count));
     }
@@ -919,10 +1015,7 @@ struct SessionFindingsOut {
 
 /// One evidence's findings from the shared evaluator. The UI calls exactly the
 /// same function as the MCP `find_findings` tool, so the two can never disagree.
-async fn findings_for_session(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Response {
+async fn findings_for_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let session = match ready(&state, &id) {
         Ok(session) => session,
         Err(response) => return response,
@@ -1056,8 +1149,8 @@ async fn case_correlate(
     headers: HeaderMap,
     Json(body): Json<CorrelateBody>,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     let manifest = match state.cases.load(&id) {
         Ok(manifest) => manifest,
@@ -1131,8 +1224,8 @@ async fn add_pinned_link(
     headers: HeaderMap,
     Json(body): Json<PinBody>,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     let link = case::PinnedLink {
         from: body.from,
@@ -1140,12 +1233,18 @@ async fn add_pinned_link(
         reason: body.reason,
     };
     match state.cases.upsert_pinned_link(&id, link) {
-        Ok(manifest) => Json(json!({
-            "pinned_links": manifest.pinned_links,
-            "total": manifest.pinned_links.len(),
-        }))
-        .into_response(),
-        Err(e) => case_err(e),
+        Ok(manifest) => {
+            audit_case(&state, "pin.write", "ok", &manifest);
+            Json(json!({
+                "pinned_links": manifest.pinned_links,
+                "total": manifest.pinned_links.len(),
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            audit_error(&state, "pin.write", &e);
+            case_err(e)
+        }
     }
 }
 
@@ -1154,17 +1253,284 @@ async fn remove_pinned_link(
     Path((id, index)): Path<(String, usize)>,
     headers: HeaderMap,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     match state.cases.remove_pinned_link(&id, index) {
-        Ok(manifest) => Json(json!({
-            "pinned_links": manifest.pinned_links,
-            "total": manifest.pinned_links.len(),
-        }))
-        .into_response(),
-        Err(e) => case_err(e),
+        Ok(manifest) => {
+            audit_case(&state, "pin.remove", "ok", &manifest);
+            Json(json!({
+                "pinned_links": manifest.pinned_links,
+                "total": manifest.pinned_links.len(),
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            audit_error(&state, "pin.remove", &e);
+            case_err(e)
+        }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Export and import
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct CaseExportBody {
+    /// `csv`, `jsonl` or `case_json`; defaults to `csv`.
+    #[serde(default)]
+    format: String,
+    /// Optional subset of evidence; empty means every ready evidence.
+    #[serde(default)]
+    session_ids: Vec<String>,
+    #[serde(default)]
+    include_xml: bool,
+    /// CSV field separator: comma (default), semicolon, tab or pipe.
+    #[serde(default)]
+    csv_delimiter: String,
+    /// Same filter names as `/events`; applied per evidence.
+    #[serde(default)]
+    filters: HashMap<String, String>,
+}
+
+/// Builds rows from every selected ready evidence. The returned rows borrow the
+/// prepared `SessionData`, so the caller must keep `prepared` alive while it
+/// renders (the compiler enforces this).
+fn case_export_rows<'a>(
+    prepared: &'a [(case::EvidenceRef, Option<Arc<model::SessionData>>, String)],
+    manifest: &'a case::CaseManifest,
+    selected: &[String],
+    filters: &HashMap<String, String>,
+) -> Vec<export::ExportRow<'a>> {
+    let annotations: HashMap<(String, u64), &case::Annotation> = manifest
+        .annotations
+        .iter()
+        .map(|a| ((a.session_id.clone(), a.record_id), a))
+        .collect();
+    let mut rows = Vec::new();
+    for (ev, data, _) in prepared {
+        if !selected.is_empty() && !selected.iter().any(|sid| sid == &ev.id) {
+            continue;
+        }
+        let Some(data) = data else { continue };
+        let indices = if filters.is_empty() {
+            (0..data.events.len() as u32).collect()
+        } else {
+            query::filter_events(data, filters)
+        };
+        for index in indices {
+            let event = &data.events[index as usize];
+            let annotation = event
+                .record_id
+                .parse::<u64>()
+                .ok()
+                .and_then(|rid| annotations.get(&(ev.id.clone(), rid)).copied());
+            rows.push(export::ExportRow {
+                session_id: &ev.id,
+                label: &ev.label,
+                event,
+                annotation,
+            });
+        }
+    }
+    rows
+}
+
+async fn export_case(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<CaseExportBody>,
+) -> Response {
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
+    }
+    let started = Instant::now();
+    let manifest = match state.cases.load(&id) {
+        Ok(manifest) => manifest,
+        Err(e) => {
+            audit_error(&state, "export.case", &e);
+            return case_err(e);
+        }
+    };
+    let format = if body.format.trim().is_empty() {
+        "csv".to_string()
+    } else {
+        body.format.trim().to_ascii_lowercase()
+    };
+    if !matches!(format.as_str(), "csv" | "jsonl" | "case_json") {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "format must be csv, jsonl or case_json",
+        );
+    }
+    let Some(delimiter) = export::parse_delimiter(&body.csv_delimiter) else {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "csv_delimiter must be comma, semicolon, tab or pipe",
+        );
+    };
+
+    let prepared = case_evidence(&state, &manifest);
+    let paths: HashMap<String, PathBuf> = manifest
+        .evidence
+        .iter()
+        .map(|ev| (ev.id.clone(), PathBuf::from(&ev.path)))
+        .collect();
+    let rows = case_export_rows(&prepared, &manifest, &body.session_ids, &body.filters);
+    let events = rows.len();
+
+    let body_bytes = match format.as_str() {
+        "case_json" => match export::render_case_json(&manifest) {
+            Ok(text) => text.into_bytes(),
+            Err(e) => {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("cannot serialise case: {e}"),
+                )
+            }
+        },
+        "jsonl" => export::render_jsonl_with_paths(
+            &rows,
+            export::Options {
+                include_xml: body.include_xml,
+                delimiter,
+            },
+            &|sid| paths.get(sid).cloned(),
+        )
+        .into_bytes(),
+        _ => export::render_csv_with_paths(
+            &rows,
+            export::Options {
+                include_xml: body.include_xml,
+                delimiter,
+            },
+            &|sid| paths.get(sid).cloned(),
+        )
+        .into_bytes(),
+    };
+
+    let extension = match format.as_str() {
+        "case_json" => "json",
+        "jsonl" => "jsonl",
+        _ => "csv",
+    };
+    let filename = format!(
+        "case-{}-{}.{}",
+        chrono::Utc::now().format("%Y%m%d-%H%M%S"),
+        &uuid::Uuid::new_v4().simple().to_string()[..8],
+        extension
+    );
+    let path = match state.cases.write_export(&id, &filename, &body_bytes) {
+        Ok(path) => path,
+        Err(e) => {
+            audit_error(&state, "export.case", &e);
+            return case_err(e);
+        }
+    };
+
+    let mut entry = audit::entry("export.case", "ok");
+    entry.case_id = Some(id.clone());
+    entry.path = Some(path.display().to_string());
+    entry.events = Some(events as u64);
+    entry.duration_ms = Some(started.elapsed().as_millis() as u64);
+    state.audit.record(entry);
+
+    Json(json!({
+        "format": format,
+        "path": path.display().to_string(),
+        "bytes": body_bytes.len(),
+        "events": events,
+        "include_xml": body.include_xml,
+        "evidence_files_written": 0,
+        "evidence_paths_copied": 0,
+    }))
+    .into_response()
+}
+
+/// Validates one imported evidence reference. The manifest may be untrusted, so
+/// the path is re-checked against the allowlist and the hash is recomputed; a
+/// mismatch is recorded as `tampered` and the file is not parsed.
+fn import_evidence(
+    mut ev: case::EvidenceRef,
+    allowlist: &evidence::Allowlist,
+    max_file_bytes: u64,
+) -> Result<case::EvidenceRef, case::CaseError> {
+    let valid = evidence::validate(&ev.path, allowlist, max_file_bytes)?;
+    let actual = evidence::sha256_file(&valid.path).map_err(|e| {
+        case::CaseError::Invalid(format!("cannot hash {}: {e}", valid.path.display()))
+    })?;
+    let recorded = ev.sha256.trim().to_ascii_lowercase();
+    ev.path = valid.path.display().to_string();
+    ev.original_name = valid.original_name;
+    ev.size = valid.size;
+    if recorded.is_empty() {
+        ev.sha256 = actual;
+        ev.parse = case::ParseState::pending();
+    } else if recorded != actual {
+        ev.parse.status = "tampered".to_string();
+        ev.parse.events = 0;
+        ev.parse.errors = 0;
+    } else {
+        ev.parse = case::ParseState::pending();
+    }
+    Ok(ev)
+}
+
+async fn import_case(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(value): Json<serde_json::Value>,
+) -> Response {
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
+    }
+    let manifest = match case::from_value(value) {
+        Ok(manifest) => manifest,
+        Err(e) => {
+            audit_error(&state, "case.import", &e);
+            return case_err(e);
+        }
+    };
+    let store = Arc::clone(&state.cases);
+    let allowlist = Arc::clone(&state.allowlist);
+    let max_file = state.cases.quotas().max_file_bytes;
+    let prepared = tokio::task::spawn_blocking(move || {
+        let mut manifest = manifest;
+        let mut seen = std::collections::HashSet::new();
+        let mut checked = Vec::with_capacity(manifest.evidence.len());
+        for ev in manifest.evidence.drain(..) {
+            let ev = import_evidence(ev, &allowlist, max_file)?;
+            if !seen.insert(ev.path.clone()) {
+                return Err(case::CaseError::Schema(format!(
+                    "imported evidence path {} appears twice",
+                    ev.path
+                )));
+            }
+            checked.push(ev);
+        }
+        manifest.evidence = checked;
+        store.import(manifest)
+    })
+    .await;
+
+    let manifest = match prepared {
+        Ok(Ok(manifest)) => manifest,
+        Ok(Err(e)) => {
+            audit_error(&state, "case.import", &e);
+            return case_err(e);
+        }
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+
+    for ev in &manifest.evidence {
+        if ev.parse.status != "tampered" {
+            start_evidence(&state, &manifest.case_id, ev);
+        }
+    }
+    audit_case(&state, "case.import", "ok", &manifest);
+    (StatusCode::CREATED, Json(case_out(&state, manifest))).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,8 +1565,8 @@ async fn put_annotation(
     headers: HeaderMap,
     Json(body): Json<AnnotationBody>,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     let annotation = case::Annotation {
         session_id: body.session_id,
@@ -1210,12 +1576,18 @@ async fn put_annotation(
         note: body.note,
     };
     match state.cases.upsert_annotation(&id, annotation) {
-        Ok(manifest) => Json(json!({
-            "annotations": manifest.annotations,
-            "total": manifest.annotations.len(),
-        }))
-        .into_response(),
-        Err(e) => case_err(e),
+        Ok(manifest) => {
+            audit_case(&state, "annotation.write", "ok", &manifest);
+            Json(json!({
+                "annotations": manifest.annotations,
+                "total": manifest.annotations.len(),
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            audit_error(&state, "annotation.write", &e);
+            case_err(e)
+        }
     }
 }
 
@@ -1225,16 +1597,25 @@ async fn put_saved_search(
     headers: HeaderMap,
     Json(body): Json<SavedSearchBody>,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
-    match state.cases.upsert_saved_search(&id, &body.name, &body.filter) {
-        Ok(manifest) => Json(json!({
-            "saved_searches": manifest.saved_searches,
-            "total": manifest.saved_searches.len(),
-        }))
-        .into_response(),
-        Err(e) => case_err(e),
+    match state
+        .cases
+        .upsert_saved_search(&id, &body.name, &body.filter)
+    {
+        Ok(manifest) => {
+            audit_case(&state, "saved_search.write", "ok", &manifest);
+            Json(json!({
+                "saved_searches": manifest.saved_searches,
+                "total": manifest.saved_searches.len(),
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            audit_error(&state, "saved_search.write", &e);
+            case_err(e)
+        }
     }
 }
 
@@ -1243,16 +1624,22 @@ async fn remove_saved_search(
     Path((id, name)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     match state.cases.remove_saved_search(&id, &name) {
-        Ok(manifest) => Json(json!({
-            "saved_searches": manifest.saved_searches,
-            "total": manifest.saved_searches.len(),
-        }))
-        .into_response(),
-        Err(e) => case_err(e),
+        Ok(manifest) => {
+            audit_case(&state, "saved_search.remove", "ok", &manifest);
+            Json(json!({
+                "saved_searches": manifest.saved_searches,
+                "total": manifest.saved_searches.len(),
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            audit_error(&state, "saved_search.remove", &e);
+            case_err(e)
+        }
     }
 }
 
@@ -1508,7 +1895,59 @@ async fn export_csv(
     };
 
     let idxs = query::filter_events(&data, &params);
-    let body = csvout::render_csv(&data, &idxs);
+    let include_xml = params
+        .get("include_xml")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let Some(delimiter) = export::parse_delimiter(
+        params
+            .get("delimiter")
+            .map(String::as_str)
+            .unwrap_or(""),
+    ) else {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "delimiter must be comma, semicolon, tab or pipe",
+        );
+    };
+    let label = session.label();
+    // An annotation is case-scoped; a session opened outside a case simply has
+    // no notebook rows to attach.
+    let annotations: Vec<case::Annotation> = if session.case_id.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .cases
+            .load(&session.case_id)
+            .map(|manifest| manifest.annotations)
+            .unwrap_or_default()
+    };
+    let by_record: HashMap<u64, &case::Annotation> = annotations
+        .iter()
+        .filter(|a| a.session_id == id)
+        .map(|a| (a.record_id, a))
+        .collect();
+    let rows: Vec<export::ExportRow> = idxs
+        .iter()
+        .map(|&i| {
+            let event = &data.events[i as usize];
+            let annotation = event
+                .record_id
+                .parse::<u64>()
+                .ok()
+                .and_then(|rid| by_record.get(&rid).copied());
+            export::ExportRow {
+                session_id: &id,
+                label: &label,
+                event,
+                annotation,
+            }
+        })
+        .collect();
+    let body =
+        export::render_csv_with_paths(&rows, export::Options { include_xml, delimiter }, &|_| {
+            Some(data.filepath.clone())
+        });
 
     Response::builder()
         .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
@@ -1554,10 +1993,13 @@ fn forbidden_origin() -> Response {
 }
 
 async fn mcp_enable(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     if let Some(reason) = state.mcp.blocked_reason {
+        let mut entry = audit::entry("mcp.enable", "rejected");
+        entry.detail = Some(reason.to_string());
+        state.audit.record(entry);
         return (
             StatusCode::CONFLICT,
             Json(json!({"error": "MCP cannot be enabled on this bind address", "blocked_reason": reason})),
@@ -1572,25 +2014,30 @@ async fn mcp_enable(State(state): State<AppState>, headers: HeaderMap) -> Respon
     }
     state.mcp.set_enabled(true);
     persist_mcp(&state);
+    state.audit.record(audit::entry("mcp.enable", "ok"));
     Json(json!({"enabled": true, "url": state.mcp.url(), "token": token})).into_response()
 }
 
 async fn mcp_disable(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     state.mcp.set_enabled(false);
     // Existing SSE streams would otherwise keep reading the logs.
     state.mcp.clear_sessions();
     persist_mcp(&state);
+    state.audit.record(audit::entry("mcp.disable", "ok"));
     Json(json!({"enabled": false})).into_response()
 }
 
 async fn mcp_rotate(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
     if let Some(reason) = state.mcp.blocked_reason {
+        let mut entry = audit::entry("mcp.rotate", "rejected");
+        entry.detail = Some(reason.to_string());
+        state.audit.record(entry);
         return (
             StatusCode::CONFLICT,
             Json(json!({"error": "MCP cannot be enabled on this bind address", "blocked_reason": reason})),
@@ -1603,6 +2050,7 @@ async fn mcp_rotate(State(state): State<AppState>, headers: HeaderMap) -> Respon
     // is dropped, so a leaked token cannot keep an established stream alive.
     state.mcp.clear_sessions();
     persist_mcp(&state);
+    state.audit.record(audit::entry("mcp.rotate", "ok"));
     Json(json!({"enabled": state.mcp.is_enabled(), "url": state.mcp.url(), "token": token}))
         .into_response()
 }
@@ -1611,9 +2059,10 @@ async fn mcp_rotate(State(state): State<AppState>, headers: HeaderMap) -> Respon
 /// that issues a new token and drops established sessions; reveal is safe after
 /// a browser reload, where the UI only remembers the masked value.
 async fn mcp_reveal(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if cross_origin(&state, &headers) {
-        return forbidden_origin();
+    if let Some(response) = write_denied(&state, &headers) {
+        return response;
     }
+    state.audit.record(audit::entry("mcp.reveal", "ok"));
     Json(json!({"token": state.mcp.token(), "enabled": state.mcp.is_enabled()})).into_response()
 }
 
@@ -1667,11 +2116,13 @@ async fn mcp_entry(
 
 fn new_mcp_service(
     sessions: &mcp::Sessions,
+    cases: &Arc<case::CaseStore>,
 ) -> Arc<StreamableHttpService<mcp::EvtxMcp, LocalSessionManager>> {
     let sessions = Arc::clone(sessions);
+    let cases = Arc::clone(cases);
     Arc::new(
         StreamableHttpService::<mcp::EvtxMcp, LocalSessionManager>::new(
-            move || Ok(mcp::EvtxMcp::new(Arc::clone(&sessions))),
+            move || Ok(mcp::EvtxMcp::new(Arc::clone(&sessions), Arc::clone(&cases))),
             Arc::new(LocalSessionManager::default()),
             StreamableHttpServerConfig::default(),
         ),
@@ -1693,12 +2144,14 @@ fn build_app(
         .route("/logon_sessions/{id}", get(logon_sessions))
         .route("/export/{id}", get(export_csv))
         .route("/api/cases", get(list_cases).post(create_case))
+        .route("/api/cases/import", post(import_case))
         .route(
             "/api/cases/{id}",
             get(get_case).put(update_case).delete(delete_case),
         )
         .route("/api/cases/{id}/open", post(open_case))
         .route("/api/cases/{id}/close", post(close_case))
+        .route("/api/cases/{id}/export", post(export_case))
         .route("/api/cases/{id}/events", get(case_events))
         .route("/api/cases/{id}/overview", get(case_overview))
         .route("/api/cases/{id}/findings", get(case_findings))
@@ -1711,15 +2164,9 @@ fn build_app(
         .route("/findings/{id}", get(findings_for_session))
         .route("/process_tree/{id}", get(process_tree))
         .route("/api/cases/{id}/evidence", post(add_evidence))
-        .route(
-            "/api/cases/{id}/evidence/{eid}",
-            delete(remove_evidence),
-        )
+        .route("/api/cases/{id}/evidence/{eid}", delete(remove_evidence))
         .route("/api/cases/{id}/annotations", put(put_annotation))
-        .route(
-            "/api/cases/{id}/saved-searches",
-            put(put_saved_search),
-        )
+        .route("/api/cases/{id}/saved-searches", put(put_saved_search))
         .route(
             "/api/cases/{id}/saved-searches/{name}",
             delete(remove_saved_search),
@@ -1797,7 +2244,10 @@ async fn main() {
 
     let store = case::CaseStore::new(case::cases_dir(), case::Quotas::from_env());
     if let Err(e) = store.ensure_layout() {
-        eprintln!("evtx_workbench: cannot prepare case storage: {}", e.message());
+        eprintln!(
+            "evtx_workbench: cannot prepare case storage: {}",
+            e.message()
+        );
     }
     let allowlist = evidence::Allowlist::resolve(&cfg.evidence_roots);
 
@@ -1813,9 +2263,10 @@ async fn main() {
         catalog: catalog::Catalog::bundled(),
         cases: Arc::new(store),
         allowlist: Arc::new(allowlist),
+        audit: Arc::new(audit::AuditLog::from_env()),
     };
 
-    let mcp_service = new_mcp_service(&state.sessions);
+    let mcp_service = new_mcp_service(&state.sessions, &state.cases);
     let app = build_app(state, mcp_service);
 
     let addr = format!("{host}:{port}");
@@ -1894,6 +2345,7 @@ mod tests {
     /// `HOME` or on the working directory.
     fn env_with(roots: &[&std::path::Path], quotas: case::Quotas, enabled: bool) -> TestEnv {
         let cases = temp_dir("cases");
+        let audit = cases.join("audit.jsonl");
         TestEnv {
             state: AppState {
                 sessions: Arc::new(std::sync::RwLock::new(HashMap::new())),
@@ -1909,6 +2361,7 @@ mod tests {
                 allowlist: Arc::new(evidence::Allowlist::from_list(
                     roots.iter().map(|p| p.display().to_string()),
                 )),
+                audit: Arc::new(audit::AuditLog::new(audit)),
             },
             cases,
         }
@@ -1920,11 +2373,13 @@ mod tests {
     }
 
     fn test_state(enabled: bool) -> AppState {
-        env_with(&[], case::Quotas::default(), enabled).state.clone()
+        env_with(&[], case::Quotas::default(), enabled)
+            .state
+            .clone()
     }
 
     fn test_app(state: AppState) -> Router {
-        let service = new_mcp_service(&state.sessions);
+        let service = new_mcp_service(&state.sessions, &state.cases);
         build_app(state, service)
     }
 
@@ -2114,7 +2569,10 @@ mod tests {
         assert_eq!(body["title"], "INC-2026-0142");
         assert_eq!(body["timezone"], "UTC");
         let evidence = &body["evidence"][0];
-        assert_eq!(evidence["original_name"], path.file_name().unwrap().to_str().unwrap());
+        assert_eq!(
+            evidence["original_name"],
+            path.file_name().unwrap().to_str().unwrap()
+        );
         assert_eq!(evidence["sha256"].as_str().unwrap().len(), 64);
         assert!(evidence["size"].as_u64().unwrap() > 0);
         assert!(evidence["path"].as_str().unwrap().starts_with('/'));
@@ -2159,7 +2617,12 @@ mod tests {
 
         let app = test_app(env.state.clone());
         let response = app
-            .oneshot(request("POST", &format!("/api/cases/{case_id}/open"), None, None))
+            .oneshot(request(
+                "POST",
+                &format!("/api/cases/{case_id}/open"),
+                None,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -2187,7 +2650,10 @@ mod tests {
         let (status, body) = create_case(app, &file.display().to_string()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         assert_eq!(body["kind"], "forbidden");
-        assert!(body["error"].as_str().unwrap().contains("outside the allowed roots"));
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("outside the allowed roots"));
         let roots = body["allowed_roots"].as_array().unwrap();
         assert_eq!(roots.len(), 1);
         assert!(roots[0].as_str().unwrap().contains("allowed"));
@@ -2212,7 +2678,12 @@ mod tests {
 
         let app = test_app(env.state.clone());
         let response = app
-            .oneshot(request("DELETE", &format!("/api/cases/{case_id}"), None, None))
+            .oneshot(request(
+                "DELETE",
+                &format!("/api/cases/{case_id}"),
+                None,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -2221,7 +2692,10 @@ mod tests {
         assert_eq!(body["evidence_files_deleted"], 0);
         assert_eq!(body["evidence_paths_kept"][0], file.display().to_string());
 
-        assert!(!env.cases.join(&case_id).exists(), "manifest directory must be gone");
+        assert!(
+            !env.cases.join(&case_id).exists(),
+            "manifest directory must be gone"
+        );
         assert!(file.exists(), "the evidence file is not ours to delete");
 
         std::fs::remove_dir_all(&evidence_dir).unwrap();
@@ -2232,7 +2706,11 @@ mod tests {
         let evidence_dir = temp_dir("evidence");
         let first = evidence_dir.join("a.evtx");
         let second = evidence_dir.join("b.evtx");
-        std::fs::copy(fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"), &first).unwrap();
+        std::fs::copy(
+            fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"),
+            &first,
+        )
+        .unwrap();
         std::fs::copy(fixture("DE_RDP_Tunneling_4624.evtx"), &second).unwrap();
 
         let env = env_with(&[&evidence_dir], case::Quotas::default(), false);
@@ -2270,7 +2748,10 @@ mod tests {
         let body = body_json(response).await;
         assert_eq!(body["file_deleted"], false);
         assert_eq!(body["case"]["evidence"].as_array().unwrap().len(), 1);
-        assert!(first.exists() && second.exists(), "both files must stay on disk");
+        assert!(
+            first.exists() && second.exists(),
+            "both files must stay on disk"
+        );
 
         std::fs::remove_dir_all(&evidence_dir).unwrap();
     }
@@ -2279,7 +2760,11 @@ mod tests {
     async fn the_evidence_quota_refuses_an_extra_file_and_says_why() {
         let evidence_dir = temp_dir("evidence");
         let file = evidence_dir.join("Security.evtx");
-        std::fs::copy(fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"), &file).unwrap();
+        std::fs::copy(
+            fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"),
+            &file,
+        )
+        .unwrap();
 
         let quotas = case::Quotas {
             max_evidence: 1,
@@ -2348,7 +2833,12 @@ mod tests {
 
         let app = test_app(env.state.clone());
         let response = app
-            .oneshot(request("POST", &format!("/api/cases/{case_id}/close"), None, None))
+            .oneshot(request(
+                "POST",
+                &format!("/api/cases/{case_id}/close"),
+                None,
+                None,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -2469,12 +2959,7 @@ mod tests {
         for _ in 0..300 {
             let response = app
                 .clone()
-                .oneshot(request(
-                    "GET",
-                    &format!("/api/cases/{case_id}"),
-                    None,
-                    None,
-                ))
+                .oneshot(request("GET", &format!("/api/cases/{case_id}"), None, None))
                 .await
                 .unwrap();
             let body = body_json(response).await;
@@ -2594,11 +3079,32 @@ mod tests {
     #[tokio::test]
     async fn merged_reads_are_empty_while_nothing_is_ready() {
         let env = test_env();
-        let app = test_app(env.state.clone());
+        // Build the manifest directly and never start a parser: the evidence
+        // stays `pending` for the whole test, so this cannot race the
+        // background parse the way a real `create_case` call can.
+        let manifest = env
+            .state
+            .cases
+            .create("parsing")
+            .expect("case should be created");
         let path = fixture("DE_RDP_Tunneling_4624.evtx");
-        let (status, body) = create_case(app, &path.display().to_string()).await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        let case_id = body["case_id"].as_str().unwrap().to_string();
+        env.state
+            .cases
+            .add_evidence(
+                &manifest.case_id,
+                case::EvidenceRef {
+                    id: "ev-pending".to_string(),
+                    label: "pending".to_string(),
+                    path: path.display().to_string(),
+                    original_name: "DE_RDP_Tunneling_4624.evtx".to_string(),
+                    sha256: String::new(),
+                    size: 0,
+                    added_at: 0,
+                    parse: case::ParseState::pending(),
+                },
+            )
+            .expect("evidence reference should be attached");
+        let case_id = manifest.case_id;
 
         let app = test_app(env.state.clone());
         let response = app
@@ -2613,7 +3119,308 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let overview = body_json(response).await;
         assert_eq!(overview["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(overview["sessions"][0]["status"], "pending");
         assert_eq!(overview["total"], 0);
+    }
+
+    #[tokio::test]
+    async fn case_export_csv_carries_ts_event_data_annotations_and_pins() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("DE_RDP_Tunneling_4624.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let evidence_id = body["evidence"][0]["id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        wait_ready(app.clone(), &case_id).await;
+
+        let response = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("/api/cases/{case_id}/events?per_page=1"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let rows = body_json(response).await;
+        let record_id = rows["events"][0]["record_id"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "PUT",
+                &format!("/api/cases/{case_id}/annotations"),
+                json!({
+                    "session_id": evidence_id,
+                    "record_id": record_id,
+                    "starred": true,
+                    "tags": ["lateral-movement"],
+                    "note": "checked by analyst",
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "PUT",
+                &format!("/api/cases/{case_id}/pinned-links"),
+                json!({
+                    "from": { "session_id": evidence_id, "record_id": record_id },
+                    "to": { "session_id": evidence_id, "record_id": record_id + 1 },
+                    "reason": "same logon id",
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/export"),
+                json!({ "format": "csv" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let out = body_json(response).await;
+        let export_path = PathBuf::from(out["path"].as_str().unwrap());
+        assert_eq!(out["format"], "csv");
+        assert_eq!(out["evidence_files_written"], 0);
+        assert!(
+            export_path.starts_with(&env.cases),
+            "export stayed in the case store"
+        );
+        let body = std::fs::read_to_string(&export_path).unwrap();
+        let header = body.lines().next().unwrap();
+        assert!(header.contains("ts"));
+        assert!(header.contains("user"));
+        assert!(header.contains("command_line"));
+        assert!(header.contains("note"));
+        // The annotated row carries its notebook fields.
+        let annotated = body
+            .lines()
+            .find(|line| line.contains("checked by analyst"))
+            .expect("annotated row should be exported");
+        assert!(annotated.contains(&record_id.to_string()));
+        assert!(annotated.contains("lateral-movement"));
+        assert!(annotated.contains("true"));
+
+        // The case export keeps both pins and annotations for a later import.
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/export"),
+                json!({ "format": "case_json" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let out = body_json(response).await;
+        let case_body = std::fs::read_to_string(out["path"].as_str().unwrap()).unwrap();
+        let case: serde_json::Value = serde_json::from_str(&case_body).unwrap();
+        assert_eq!(case["annotations"][0]["record_id"], record_id);
+        assert_eq!(case["pinned_links"][0]["reason"], "same logon id");
+    }
+
+    #[tokio::test]
+    async fn case_export_jsonl_and_bad_format_are_handled() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("kerberos_pwd_spray_4771.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        wait_ready(app.clone(), &case_id).await;
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/export"),
+                json!({ "format": "jsonl" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let out = body_json(response).await;
+        let first = std::fs::read_to_string(out["path"].as_str().unwrap())
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        let value: serde_json::Value = serde_json::from_str(&first).unwrap();
+        assert!(value["ts"].is_i64());
+        assert!(value["data"].is_object());
+        assert!(value["event_id"].as_u64().unwrap() > 0);
+
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/export"),
+                json!({ "format": "../escape" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn audit_log_records_case_writes_and_exports_without_log_text() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("DE_RDP_Tunneling_4624.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let evidence_id = body["evidence"][0]["id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        wait_ready(app.clone(), &case_id).await;
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "PUT",
+                &format!("/api/cases/{case_id}/annotations"),
+                json!({
+                    "session_id": evidence_id,
+                    "record_id": 1,
+                    "starred": true,
+                    "tags": ["audit"],
+                    "note": "SECRET-LOG-TEXT should not be copied into the audit trail",
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/export"),
+                json!({ "format": "csv" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let audit_path = env.cases.join("audit.jsonl");
+        let body = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(!body.contains("SECRET-LOG-TEXT"));
+        let entries: Vec<serde_json::Value> = body
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let actions: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["action"].as_str().unwrap())
+            .collect();
+        assert!(actions.contains(&"case.create"));
+        assert!(actions.contains(&"annotation.write"));
+        assert!(actions.contains(&"export.case"));
+        let export_entry = entries
+            .iter()
+            .find(|entry| entry["action"] == "export.case")
+            .unwrap();
+        assert_eq!(export_entry["case_id"], case_id);
+        assert!(export_entry["events"].as_u64().unwrap() > 0);
+        assert_eq!(export_entry["result"], "ok");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&audit_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[tokio::test]
+    async fn exported_case_json_can_be_imported_after_deleting_the_case() {
+        let env = test_env();
+        let app = test_app(env.state.clone());
+        let path = fixture("DE_RDP_Tunneling_4624.evtx");
+        let (status, body) = create_case(app, &path.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let evidence_id = body["evidence"][0]["id"].as_str().unwrap().to_string();
+
+        let app = test_app(env.state.clone());
+        wait_ready(app.clone(), &case_id).await;
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "PUT",
+                &format!("/api/cases/{case_id}/annotations"),
+                json!({
+                    "session_id": evidence_id,
+                    "record_id": 1,
+                    "starred": true,
+                    "tags": ["roundtrip"],
+                    "note": "survives export + import",
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                &format!("/api/cases/{case_id}/export"),
+                json!({ "format": "case_json" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let out = body_json(response).await;
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out["path"].as_str().unwrap()).unwrap())
+                .unwrap();
+
+        let response = app
+            .clone()
+            .oneshot(request(
+                "DELETE",
+                &format!("/api/cases/{case_id}"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = app
+            .clone()
+            .oneshot(json_request("POST", "/api/cases/import", manifest))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let imported = body_json(response).await;
+        assert_eq!(imported["case_id"], case_id);
+        assert_eq!(imported["evidence"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            imported["annotations"][0]["note"],
+            "survives export + import"
+        );
+        assert_eq!(imported["annotations"][0]["tags"][0], "roundtrip");
     }
 
     #[tokio::test]
@@ -2648,8 +3455,7 @@ mod tests {
             .cloned()
             .unwrap();
         let data = session.ready().unwrap();
-        let expected =
-            serde_json::to_value(findings::evaluate(&data.events, None, None)).unwrap();
+        let expected = serde_json::to_value(findings::evaluate(&data.events, None, None)).unwrap();
         assert_eq!(rest["findings"], expected);
         assert_eq!(
             rest["rules_version"],

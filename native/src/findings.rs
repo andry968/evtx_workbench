@@ -322,8 +322,9 @@ pub fn condition_ok_value(value: &str, condition: &Condition) -> bool {
     match condition.op {
         ConditionOp::ExistsNonempty => !value.trim().is_empty() && value != "-",
         ConditionOp::Equals => value.trim().eq_ignore_ascii_case(wanted.trim()),
-        ConditionOp::Contains => !wanted.is_empty()
-            && value.to_lowercase().contains(&wanted.to_lowercase()),
+        ConditionOp::Contains => {
+            !wanted.is_empty() && value.to_lowercase().contains(&wanted.to_lowercase())
+        }
         ConditionOp::IpPublic => is_public_ip(value),
     }
 }
@@ -510,7 +511,10 @@ mod tests {
             op: ConditionOp::Contains,
             value: Some("-enc".to_string()),
         };
-        assert!(condition_ok_value("powershell.exe -EncodedCommand AAAA", &contains));
+        assert!(condition_ok_value(
+            "powershell.exe -EncodedCommand AAAA",
+            &contains
+        ));
         assert!(!condition_ok_value("powershell.exe -File x.ps1", &contains));
 
         let public = Condition {

@@ -47,7 +47,7 @@ The token is never written to stdout or stderr.
 
 ## Tools
 
-All 9 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
+All 11 tools are annotated `readOnlyHint: true` and answer with a typed envelope.
 `get_logons` covers both the session-wide logon pairs and one account's
 timeline, and `get_summary` covers timeline ranges and parse health, so each
 question has one tool.
@@ -63,11 +63,20 @@ question has one tool.
 | `lookup_event_ids` | `ids` (max 50), `channel` | Catalog entries; unknown ids come back in `unknown_ids` |
 | `find_findings` | `session_id`, `rule_ids`, `min_priority`, `window_seconds`, `min_count` | Rule hits, highest priority first, max 100. `window_seconds` / `min_count` override the bundled window for windowed rules |
 | `neighbors` | `session_id`, `record_id`, `window_seconds`, `before`, `after` | Events around one record, chronological, with `distance_seconds`; 40 events total |
+| `process_tree` | `session_id` | 4688/4689 tree: nodes with pid, parent pid, process, command line, user, start/end, plus parent→child edges. `available: false` means no 4688 events (process auditing may be off); absent or reused pids become orphans with a reason. Max 500 nodes |
+| `case_correlate` | `case_id`, `keys?`, `window_seconds?`, `session_ids?`, `filters?` | Cross-evidence join on user/ip/computer/logon_id/process/event_id. Links carry both endpoints (`session_id` + `record_id`), the shared value, the gap and `hypothesis: true`; same-evidence pairs are skipped. Max 200 links |
 
 Filters on `search_events` and `search_across_sessions`: `level`, `event_id`
 (accepts a number, a string, or an array), `source`, `computer`, `channel`,
 `user`, `ip`, `notable`, `search` (with `-negation` and `/regex/`), `from`, `to`
 (epoch seconds). `search_events` also takes `sort` (`time`/`level`) and `dir`.
+
+`case_correlate` accepts the same filter names under `filters`; a record with no
+timestamp never takes part in a join. `keys` accepts `user`, `ip`,
+`computer`/`host`, `logon_id`, `process` and `event_id`; an empty list uses the
+first five. `session_ids` limits the evidence; empty means the whole case, and
+the result names every evidence it considered with its status and contributing
+event count.
 
 ### Output budgets
 
@@ -75,9 +84,9 @@ Every response is capped so one call cannot flood a context window: 200 rows per
 page, 200 across sessions (50 per session), 500 sessions listed, 2 000 characters
 per message row (a single event detail returns the full message), 20 000
 characters of XML, 200 logon rows, 50 catalog ids, 100
-findings, 40 neighbours, 200 parse issues, ~120 timeline buckets, 120
-characters per prompt argument. `truncated` marks a cut and `total` stays the
-full count.
+findings, 40 neighbours, 200 parse issues, 500 process-tree nodes, 200
+correlation links, ~120 timeline buckets, 120 characters per prompt argument.
+`truncated` marks a cut and `total` stays the full count.
 
 ## Structured output
 
@@ -106,6 +115,10 @@ Rows carry `event_title` from the catalog, `get_event` attaches
 | `evtx://sessions` | Same rows as `list_sessions` (with `total`/`truncated`) |
 | `evtx://session/{id}/summary` | Same payload as `get_summary` |
 | `evtx://session/{id}/event/{record_id}` | Same payload as `get_event` without XML |
+| `evtx://cases` | Every case on disk: `case_id`, title, evidence count, worst parse status |
+| `evtx://case/{id}/manifest` | The `case.json` manifest: evidence references, hashes, parse state, annotations, saved searches and pinned links |
+| `evtx://case/{id}/annotations` | The notebook (`case_id`, `annotations`, `total`) |
+| `evtx://case/{id}/pinned-links` | Analyst-pinned links with reasons and `hypothesis: true` |
 
 Unknown sessions, records or ids return `-32002` (`resource not found`) rather
 than an empty body. The server instructions point agents at these resources, so
@@ -122,6 +135,8 @@ capped at 120 characters before they are interpolated.
 | `triage_session` | `session_id` | Summary → findings by priority → catalog lookup for every id → neighbours around the most interesting record, quoting record ids |
 | `investigate_user` | `session_id`, `user` | `get_logons` for the account, `find_findings` for the failed-logon burst, `search_events user:…`, and the findings naming that account |
 | `explain_event` | `id`, optional `channel` | Read the catalog entry; if the id is not catalogued, say so and do not invent titles, levels or ATT&CK mappings |
+| `investigate_case` | `case_id` | Manifest → per-evidence summaries and findings → `case_correlate` → `process_tree` → notebook/pins, citing `session_id` + `record_id` and separating observation from inference |
+| `build_report` | `case_id` | Re-verify each finding against its record ids, read the pins as hypotheses, then write summary, timeline, findings with ATT&CK, indicators, gaps and caveats |
 
 ## Findings rules
 
@@ -153,10 +168,11 @@ evaluated by `native/src/findings.rs`. A rule is data, not code:
   custom window is one evaluator call, not a second implementation.
 - Every finding names its window, group values and up to 20 record ids.
 
-Twelve rules ship today: failed-logon and Kerberos pre-auth bursts, account
+Sixteen rules ship today: failed-logon and Kerberos pre-auth bursts, account
 lockout, audit log cleared, audit policy changed, explicit credentials, service
 installed, scheduled task created/updated, account created, privileged group
-change, password reset, system time changed.
+change, password reset, system time changed, RDP logon from a public IP, RDP
+failure from a public IP, encoded command, and audit tamper.
 
 `find_findings` returns the rule set version, the ids available, the findings
 and `rules_are_complete: false` — the set is a starting point, not a detection

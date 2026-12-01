@@ -130,7 +130,26 @@ function showWelcome() {
   document.getElementById("workspace").style.display = "none";
   document.getElementById("upload-overlay").style.display = "flex";
   document.getElementById("progress-overlay").style.display = "none";
+  showWelcomeView("home");
   loadCases();
+}
+
+// The welcome screen has three pages: the two choices, the new-case path form
+// and the saved-case list. Keeping them separate gives each page full width.
+function showWelcomeView(view) {
+  const pages = {
+    home: document.getElementById("welcome-home"),
+    new: document.getElementById("welcome-new"),
+    open: document.getElementById("welcome-open"),
+  };
+  Object.entries(pages).forEach(([name, el]) => {
+    if (el) el.style.display = name === view ? "" : "none";
+  });
+  if (view === "new") {
+    const input = document.getElementById("case-title-input");
+    if (input) input.focus();
+  }
+  if (view === "open") loadCases();
 }
 
 async function loadCases() {
@@ -480,54 +499,16 @@ function cycleEvidence(step) {
   activateEvidence(state.evidence[next].id);
 }
 
+// Evidence lives only in the right rail now; this keeps the active marker in
+// sync without rebuilding the list.
 function renderEvidenceTabs() {
-  const wrap = document.getElementById("evidence-tabs");
-  wrap.innerHTML = "";
-  state.evidence.forEach((ev) => {
-    const live = state.live[ev.id] || {};
-    const status = live.status || ev.parse.status || "pending";
-    const tab = document.createElement("div");
-    tab.className = "ev-tab";
-    tab.setAttribute("role", "tab");
-    if (ev.id === state.sessionId && !state.viewAll) tab.classList.add("active");
-    tab.onclick = () => {
-      if (state.viewAll) setViewAll(false);
-      activateEvidence(ev.id);
-    };
-
-    const dot = document.createElement("span");
-    dot.className = "ev-dot status-" + status;
-
-    const label = document.createElement("span");
-    label.className = "ev-label";
-    label.textContent = ev.label;
-
-    const meta = document.createElement("span");
-    meta.className = "ev-meta";
-    if (status === "ready") {
-      meta.textContent = (live.total || ev.parse.events || 0).toLocaleString();
-    } else if (status === "parsing" && live.percent != null) {
-      meta.textContent = live.percent + "%";
-    } else {
-      meta.textContent = status;
-    }
-
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "ev-close";
-    close.textContent = "×";
-    close.title = "Remove this evidence reference (the file stays on disk)";
-    close.onclick = (e) => {
-      e.stopPropagation();
-      removeEvidence(ev.id, ev.label);
-    };
-
-    tab.appendChild(dot);
-    tab.appendChild(label);
-    tab.appendChild(meta);
-    tab.appendChild(close);
-    wrap.appendChild(tab);
+  document.querySelectorAll("#rail-evidence .rail-ev").forEach((item) => {
+    const active =
+      !state.viewAll && item.dataset.sid === state.sessionId;
+    item.classList.toggle("active", active);
   });
+  const all = document.getElementById("all-evidence");
+  if (all) all.checked = state.viewAll;
 }
 
 function renderRail() {
@@ -539,6 +520,8 @@ function renderRail() {
     const status = live.status || ev.parse.status || "pending";
     const li = document.createElement("li");
     li.className = "rail-ev";
+    li.dataset.sid = ev.id;
+    if (ev.id === state.sessionId && !state.viewAll) li.classList.add("active");
     li.title = ev.path;
 
     const top = document.createElement("div");
@@ -549,8 +532,18 @@ function renderRail() {
     const pill = document.createElement("span");
     pill.className = "pill pill-" + status;
     pill.textContent = status;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "rail-ev-remove";
+    remove.textContent = "×";
+    remove.title = "Remove this evidence reference (the file stays on disk)";
+    remove.onclick = (e) => {
+      e.stopPropagation();
+      removeEvidence(ev.id, ev.label);
+    };
     top.appendChild(name);
     top.appendChild(pill);
+    top.appendChild(remove);
 
     const meta = document.createElement("div");
     meta.className = "rail-ev-meta";
@@ -1388,13 +1381,34 @@ document
   });
 
 document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (document.getElementById("goto-overlay").classList.contains("open")) {
+    closeGotoPage();
+    return;
+  }
+  if (document.getElementById("export-overlay").classList.contains("open")) {
+    closeExportPanel();
+    return;
+  }
   if (
-    e.key === "Escape" &&
     document.getElementById("sessions-overlay").classList.contains("open")
   ) {
     closeLogonSessions();
+    return;
+  }
+  if (
+    !state.caseId &&
+    document.getElementById("welcome-home").style.display === "none"
+  ) {
+    showWelcomeView("home");
   }
 });
+
+document
+  .getElementById("export-overlay")
+  .addEventListener("click", (e) => {
+    if (e.target.id === "export-overlay") closeExportPanel();
+  });
 
 function renderDetail(ev) {
   const dc = document.getElementById("detail-content");
@@ -2070,28 +2084,146 @@ function goPage(p) {
   loadEvents();
 }
 
-// EXPORT CSV (whole filtered result set, streamed by the server)
-function exportCSV() {
-  if (!state.sessionId || state.totalFiltered === 0) return;
-  const params = buildEventParams();
-  params.delete("page");
-  params.delete("per_page");
-  window.location.href = `/export/${state.sessionId}?${params.toString()}`;
+// G opens a small overlay so the analyst can type an exact page number.
+function openGotoPage() {
+  if (!state.caseId || state.view !== "events") return;
+  const overlay = document.getElementById("goto-overlay");
+  const input = document.getElementById("goto-input");
+  document.getElementById("goto-max").textContent = state.totalPages;
+  input.min = 1;
+  input.max = state.totalPages;
+  input.value = state.page;
+  overlay.classList.add("open");
+  input.focus();
+  input.select();
 }
 
-// VOLUME GRAPH visibility
+function closeGotoPage() {
+  document.getElementById("goto-overlay").classList.remove("open");
+}
+
+function submitGotoPage() {
+  const value = parseInt(document.getElementById("goto-input").value, 10);
+  closeGotoPage();
+  goPage(value);
+}
+
+document.getElementById("goto-overlay").addEventListener("click", (e) => {
+  if (e.target.id === "goto-overlay") closeGotoPage();
+});
+
+// EXPORT (one button; the overlay picks format, CSV separator and scope)
+let exportFormat = "csv";
+
+function openExportPanel() {
+  if (!state.caseId) return;
+  selectExportFormat("csv");
+  const scope = state.viewAll
+    ? "All ready evidence"
+    : labelOf(state.sessionId) || "No evidence selected";
+  const filtered = state.totalFiltered
+    ? ` · ${state.totalFiltered.toLocaleString()} ${
+        Object.keys(exportFilters()).length ? "filtered " : ""
+      }event(s)`
+    : "";
+  document.getElementById("export-scope").textContent = scope + filtered;
+  document.getElementById("export-status").textContent = "";
+  document.getElementById("export-overlay").classList.add("open");
+}
+
+function closeExportPanel() {
+  document.getElementById("export-overlay").classList.remove("open");
+}
+
+function selectExportFormat(format) {
+  exportFormat = format;
+  document.querySelectorAll(".export-format").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.exportFormat === format);
+  });
+  const isCsv = format === "csv";
+  const isManifest = format === "case_json";
+  document.getElementById("export-csv-options").style.display = isCsv
+    ? ""
+    : "none";
+  document.getElementById("export-xml-row").style.display = isManifest
+    ? "none"
+    : "";
+  document.getElementById("export-status").textContent = "";
+}
+
+function exportFilters() {
+  const params = buildEventParams();
+  const filters = {};
+  [
+    "search",
+    "level",
+    "event_id",
+    "source",
+    "notable",
+    "computer",
+    "channel",
+    "user",
+    "ip",
+    "from",
+    "to",
+  ].forEach((key) => {
+    const value = params.get(key);
+    if (value === null || value === "") return;
+    if (key === "notable" && value === "0") return;
+    filters[key] = value;
+  });
+  return filters;
+}
+
+async function runExport() {
+  if (!state.caseId) return;
+  const status = document.getElementById("export-status");
+  const button = document.getElementById("export-run");
+  button.disabled = true;
+  status.textContent = "Writing export…";
+  const payload = {
+    format: exportFormat,
+    include_xml: document.getElementById("export-include-xml").checked,
+    csv_delimiter: document.getElementById("export-delimiter").value,
+    filters: exportFilters(),
+    session_ids:
+      state.viewAll || !state.sessionId ? [] : [state.sessionId],
+  };
+  const { ok, body } = await api(`/api/cases/${state.caseId}/export`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  button.disabled = false;
+  if (!ok) {
+    status.textContent = body.error || "Export failed";
+    return;
+  }
+  const events = body.events == null ? "" : ` · ${body.events} events`;
+  const bytes = body.bytes == null ? "" : ` · ${body.bytes.toLocaleString()} bytes`;
+  status.textContent = `${body.path}${events}${bytes}`;
+}
+
+// VISUALIZE (bars or gradient line) visibility
 const TL_VIS_KEY = "evtxVolumeVisible";
+const TL_MODE_KEY = "evtxVolumeMode";
 let volumeVisible = true;
+let timelineMode = "bars";
 
 function loadVolumePref() {
   try {
     const saved = localStorage.getItem(TL_VIS_KEY);
     if (saved !== null) volumeVisible = saved === "1";
+    const mode = localStorage.getItem(TL_MODE_KEY);
+    if (mode === "bars" || mode === "line") timelineMode = mode;
   } catch (e) {
     /* ignore malformed prefs */
   }
   const cb = document.getElementById("tl-toggle");
   if (cb) cb.checked = volumeVisible;
+  document.querySelectorAll('input[name="tl-mode"]').forEach((radio) => {
+    radio.checked = radio.value === timelineMode;
+  });
+  applyTimelineMode();
 }
 
 function applyVolumeVisibility() {
@@ -2107,6 +2239,73 @@ function applyVolumeVisibility() {
   if (btn) btn.classList.toggle("muted", !volumeVisible);
 
   syncRangeBar();
+  renderTimelineLine();
+}
+
+// ---- Line mode: a smoothed volume profile with a gradient area fill ----
+function setTimelineMode(mode) {
+  timelineMode = mode === "line" ? "line" : "bars";
+  try {
+    localStorage.setItem(TL_MODE_KEY, timelineMode);
+  } catch (e) {
+    /* ignore */
+  }
+  applyTimelineMode();
+  renderTimelineLine();
+  const menu = document.getElementById("tl-menu");
+  if (menu) menu.style.display = "none";
+  document
+    .getElementById("tl-btn")
+    .setAttribute("aria-expanded", "false");
+}
+
+function applyTimelineMode() {
+  const timeline = document.getElementById("timeline");
+  if (timeline) {
+    timeline.classList.toggle("mode-line", timelineMode === "line");
+  }
+  document.querySelectorAll('input[name="tl-mode"]').forEach((radio) => {
+    radio.checked = radio.value === timelineMode;
+  });
+}
+
+function renderTimelineLine() {
+  const area = document.getElementById("tl-line-area");
+  const stroke = document.getElementById("tl-line-stroke");
+  if (!area || !stroke) return;
+  const tl = state.timeline;
+  if (!tl || !tl.buckets || !tl.buckets.length) {
+    area.setAttribute("d", "");
+    stroke.setAttribute("d", "");
+    return;
+  }
+  const W = 1000;
+  const H = 100;
+  const pad = 6;
+  const buckets = tl.buckets;
+  const max = Math.max(...buckets.map((b) => b.total), 1);
+  let points = buckets.map((b, i) => {
+    const x = buckets.length === 1 ? W / 2 : (i / (buckets.length - 1)) * W;
+    const y = H - pad - (b.total / max) * (H - pad * 2);
+    return [x, y];
+  });
+  // A single bucket has no horizontal span; duplicate it so the area still
+  // fills the strip instead of collapsing to a vertical line.
+  if (points.length === 1) {
+    points = [
+      [0, points[0][1]],
+      [W, points[0][1]],
+    ];
+  }
+  let line = "";
+  points.forEach(([x, y], i) => {
+    line += `${i === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)} `;
+  });
+  const firstX = points[0][0].toFixed(2);
+  const lastX = points[points.length - 1][0].toFixed(2);
+  const areaPath = `M${firstX} ${H} ${line}L${lastX} ${H} Z`;
+  area.setAttribute("d", areaPath);
+  stroke.setAttribute("d", line.trim());
 }
 
 // When the graph is hidden an active time range has nowhere to show its
@@ -2810,6 +3009,57 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     cycleFinding(-1);
   }
+});
+
+// Plain keys (no Alt/Ctrl/Meta): pagination. Alt+arrows still move evidence,
+// so page movement gets the unmodified arrows. Press G for an exact page.
+function isTypingTarget(target) {
+  if (!target) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
+}
+
+function blockingOverlayOpen() {
+  return ["goto-overlay", "export-overlay", "sessions-overlay", "mcp-overlay", "confirm-overlay"].some(
+    (id) => {
+      const el = document.getElementById(id);
+      return el && (el.classList.contains("open") || el.style.display === "flex");
+    },
+  );
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (!state.caseId || state.view !== "events") return;
+  if (isTypingTarget(e.target)) return;
+  if (e.target && e.target.id === "detail-splitter") return;
+  if (blockingOverlayOpen()) return;
+  if (e.key === "ArrowRight") {
+    e.preventDefault();
+    goPage(state.page + 1);
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    goPage(state.page - 1);
+  } else if (e.key.toLowerCase() === "g") {
+    e.preventDefault();
+    openGotoPage();
+  }
+});
+
+// Ctrl+G is the explicit combination for the same jump overlay.
+document.addEventListener("keydown", (e) => {
+  if (!e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key.toLowerCase() !== "g") return;
+  if (isTypingTarget(e.target)) return;
+  if (!state.caseId || state.view !== "events") return;
+  if (blockingOverlayOpen()) return;
+  e.preventDefault();
+  openGotoPage();
 });
 
 // ===========================================================================

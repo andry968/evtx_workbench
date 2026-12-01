@@ -5,10 +5,14 @@ Nothing is uploaded and no copy of an evidence file is made.
 
 ```
 ~/.local/share/evtx_workbench/cases/<case-uuid>/
-└── case.json        # mode 0600, directory 0700, atomic write
+├── case.json        # mode 0600, directory 0700, atomic write
+└── exports/         # mode 0700; files 0600, written by the export endpoint
 ```
 
 `XDG_DATA_HOME` is honoured; the fallback is `$HOME/.local/share/evtx_workbench/cases`.
+An export is a derived file, never a copy of evidence: deleting the case removes
+`case.json` and `exports/` together, while the `.evtx` files at the manifest
+paths are untouched.
 
 ## `case.json`
 

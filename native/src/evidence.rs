@@ -163,7 +163,9 @@ pub fn validate(
         return Err(CaseError::Invalid("evidence path is required".to_string()));
     }
     if raw.contains('\0') {
-        return Err(CaseError::Invalid("evidence path contains a NUL byte".to_string()));
+        return Err(CaseError::Invalid(
+            "evidence path contains a NUL byte".to_string(),
+        ));
     }
     let expanded = expand_tilde(raw);
     let candidate = PathBuf::from(&expanded);
@@ -202,8 +204,8 @@ pub fn validate(
 
     // Canonicalize *before* the containment check: this is what stops a symlink
     // inside the root from pointing at a file outside it.
-    let canonical = fs::canonicalize(&candidate)
-        .map_err(|e| CaseError::Invalid(format!("{expanded}: {e}")))?;
+    let canonical =
+        fs::canonicalize(&candidate).map_err(|e| CaseError::Invalid(format!("{expanded}: {e}")))?;
     if !allowlist.contains(&canonical) {
         return Err(CaseError::OutsideAllowlist {
             path: canonical.display().to_string(),
@@ -347,10 +349,7 @@ mod tests {
     use std::io::Write;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "evtxwb_{tag}_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("evtxwb_{tag}_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -364,7 +363,10 @@ mod tests {
         let root = PathBuf::from("/home/ana");
         let allow = Allowlist::from_list(vec!["/home/ana".to_string()]);
         // `from_list` canonicalizes, so build the assertion on the raw rule too.
-        assert_eq!(allow.roots(), std::slice::from_ref(&root).to_vec().as_slice());
+        assert_eq!(
+            allow.roots(),
+            std::slice::from_ref(&root).to_vec().as_slice()
+        );
         let inside = Path::new("/home/ana/logs/Security.evtx");
         let sibling = Path::new("/home/anakin/Security.evtx");
         assert!(inside.starts_with(&root));

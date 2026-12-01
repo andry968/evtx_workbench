@@ -132,10 +132,7 @@ pub fn build(events: &[Event]) -> ProcessTree {
         if pid.is_empty() {
             continue;
         }
-        exits
-            .entry(pid)
-            .or_default()
-            .push((ts, event.time.clone()));
+        exits.entry(pid).or_default().push((ts, event.time.clone()));
     }
     for v in exits.values_mut() {
         v.sort_by_key(|(ts, _)| *ts);
@@ -187,10 +184,7 @@ pub fn build(events: &[Event]) -> ProcessTree {
         match best {
             Some(parent) => {
                 nodes[i].parent_status = "attached".to_string();
-                edges.push(ProcessEdge {
-                    parent,
-                    child: i,
-                });
+                edges.push(ProcessEdge { parent, child: i });
             }
             None => {
                 nodes[i].parent_status = "orphan".to_string();
