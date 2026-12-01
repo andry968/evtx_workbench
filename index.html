@@ -922,17 +922,28 @@
               <span>
                 Evidence <span class="rail-case-id" id="rail-case-id"></span>
               </span>
-              <label
-                class="all-evidence rail-all-evidence"
-                title="Search, sort and build one timeline across every evidence file (A)"
-              >
-                <input
-                  type="checkbox"
-                  id="all-evidence"
-                  onchange="setViewAll(this.checked)"
-                />
-                All
-              </label>
+              <span class="rail-title-actions">
+                <label
+                  class="all-evidence rail-all-evidence"
+                  title="Search, sort and build one timeline across every evidence file (A)"
+                >
+                  <input
+                    type="checkbox"
+                    id="all-evidence"
+                    onchange="setViewAll(this.checked)"
+                  />
+                  All
+                </label>
+                <button
+                  type="button"
+                  class="rail-hide"
+                  onclick="setRailHidden(true)"
+                  title="Hide the case panel"
+                  aria-label="Hide the case panel"
+                >
+                  ›
+                </button>
+              </span>
             </div>
             <ul class="rail-evidence" id="rail-evidence"></ul>
             <button
@@ -982,6 +993,16 @@
             </div>
           </div>
         </aside>
+
+        <button
+          type="button"
+          id="rail-show"
+          onclick="setRailHidden(false)"
+          title="Show the case panel"
+          aria-label="Show the case panel"
+        >
+          ‹
+        </button>
       </div>
     </div>
 

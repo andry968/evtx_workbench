@@ -3144,6 +3144,30 @@ function toggleTheme() {
 }
 
 // ===========================================================================
+// RIGHT RAIL: hide / show, remembered across reloads
+// ===========================================================================
+
+const RAIL_PREF = "evtxRailHidden";
+
+function setRailHidden(hidden) {
+  const hide = !!hidden;
+  document.body.classList.toggle("rail-hidden", hide);
+  try {
+    localStorage.setItem(RAIL_PREF, hide ? "1" : "0");
+  } catch (e) {
+    /* private mode: the toggle still works for this page */
+  }
+}
+
+function railHiddenPreference() {
+  try {
+    return localStorage.getItem(RAIL_PREF) === "1";
+  } catch (e) {
+    return false;
+  }
+}
+
+// ===========================================================================
 // KEYBOARD: one plain-key map, no browser collisions
 // ===========================================================================
 // Plain keys are deliberate: Alt+arrows are browser history, Alt+E / Alt+F open
@@ -3695,6 +3719,7 @@ async function loadTree() {
 }
 
 // INIT
+setRailHidden(railHiddenPreference());
 renderShortcutGuide();
 applyShortcutGuide(localStorage.getItem(SHORTCUT_PREF) !== "0");
 loadMcpStatus();
