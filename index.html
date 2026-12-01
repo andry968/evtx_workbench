@@ -868,14 +868,15 @@
                 id="note-input"
                 placeholder="Note for this record"
                 autocomplete="off"
+                oninput="onNoteInput()"
+                onkeydown="if (event.key === 'Enter') { event.preventDefault(); saveAnnotation(); }"
               />
-              <input
-                type="text"
-                id="tag-input"
-                placeholder="tags, comma separated"
-                autocomplete="off"
-              />
-              <button type="button" class="mcp-mini" onclick="saveAnnotation()">
+              <button
+                type="button"
+                class="mcp-mini"
+                onclick="saveAnnotation()"
+                title="Save this note (Enter)"
+              >
                 Save
               </button>
               <span id="note-status" class="note-status"></span>

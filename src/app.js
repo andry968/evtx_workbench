@@ -379,6 +379,7 @@ async function openCaseById(id) {
 
 async function closeCase() {
   if (!state.caseId) return;
+  await flushNoteDraft();
   const id = state.caseId;
   await api(`/api/cases/${id}/close`, { method: "POST" });
   if (pollTimer) clearInterval(pollTimer);
@@ -547,6 +548,7 @@ function showEvidenceFailure(message) {
 function activateEvidence(id) {
   if (!id) return;
   if (id === state.sessionId && !state.viewAll) return;
+  flushNoteDraft();
   state.sessionId = id;
   state.page = 1;
   state.selectedEvent = null;
@@ -1366,6 +1368,7 @@ function escHtml(s) {
 
 // DETAIL
 async function selectEvent(ev, tr) {
+  await flushNoteDraft();
   // highlight row
   document
     .querySelectorAll("#event-tbody tr")
@@ -2869,6 +2872,28 @@ function noteStatus(text) {
   if (text) setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 2200);
 }
 
+// A note is only written when Save is pressed or Enter is hit, so the draft is
+// tracked per record and flushed before the selection moves. Without that, a
+// note typed and then followed by a row click was silently dropped.
+let noteDraft = null;
+
+function noteSelection() {
+  const ev = state.selectedFull || state.selectedEvent;
+  const sid = state.selectedSessionId || state.sessionId;
+  if (!ev || !sid) return null;
+  return { ev, sid, rid: String(ev.record_id) };
+}
+
+function onNoteInput() {
+  const sel = noteSelection();
+  if (!sel) return;
+  noteDraft = {
+    sid: sel.sid,
+    rid: sel.rid,
+    note: document.getElementById("note-input").value || "",
+  };
+}
+
 function renderNoteStrip() {
   const ev = state.selectedFull || state.selectedEvent;
   const strip = document.getElementById("note-strip");
@@ -2877,46 +2902,76 @@ function renderNoteStrip() {
     return;
   }
   strip.style.display = "flex";
-  const a = annotationFor(ev) || { starred: false, tags: [], note: "" };
+  const a = annotationFor(ev) || { starred: false, note: "" };
   const star = document.getElementById("star-btn");
   star.textContent = a.starred ? "★" : "☆";
   star.classList.toggle("on", !!a.starred);
   star.setAttribute("aria-pressed", a.starred ? "true" : "false");
   document.getElementById("note-input").value = a.note || "";
-  document.getElementById("tag-input").value = (a.tags || []).join(", ");
+  noteDraft = null;
 }
 
-async function saveAnnotation(overrides = {}) {
-  const ev = state.selectedFull || state.selectedEvent;
-  if (!ev || !state.caseId) return;
-  const sid = state.selectedSessionId || state.sessionId;
-  const current = annotationFor(ev) || { starred: false, tags: [], note: "" };
-  const tags = (document.getElementById("tag-input").value || "")
-    .split(",")
-    .map((t) => t.trim())
-    .filter(Boolean)
-    .slice(0, 20);
+// One write path for stars and notes. Tags are kept as they are on the server
+// so a note saved here never silently erases them.
+async function writeAnnotation(sid, recordId, fields, silent) {
+  if (!state.caseId) return false;
+  const stored = state.annotations[sid + ":" + String(recordId)] || {};
   const payload = {
     session_id: sid,
-    record_id: Number(ev.record_id),
-    starred:
-      overrides.starred !== undefined ? overrides.starred : !!current.starred,
-    tags,
-    note: (document.getElementById("note-input").value || "").slice(0, 2000),
+    record_id: Number(recordId),
+    starred: fields.starred !== undefined ? !!fields.starred : !!stored.starred,
+    tags: stored.tags || [],
+    note: (fields.note || "").slice(0, 2000),
   };
   const res = await api(`/api/cases/${state.caseId}/annotations`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    noteStatus(res.body.error || "Save failed");
-    return;
+    if (!silent) noteStatus(res.body.error || "Save failed");
+    return false;
   }
   state.annotations = indexAnnotations(res.body.annotations);
-  renderNoteStrip();
   renderStarredCount();
+  return true;
+}
+
+async function saveAnnotation(overrides = {}) {
+  const sel = noteSelection();
+  if (!sel || !state.caseId) return;
+  const stored = annotationFor(sel.ev) || { starred: false, note: "" };
+  const ok = await writeAnnotation(
+    sel.sid,
+    sel.rid,
+    {
+      starred:
+        overrides.starred !== undefined ? overrides.starred : !!stored.starred,
+      note: document.getElementById("note-input").value || "",
+    },
+    false,
+  );
+  if (!ok) return;
+  noteDraft = null;
+  renderNoteStrip();
   renderTable(state.allEvents);
   noteStatus("Saved");
+}
+
+// Called before the selection changes: writes a pending note for the record
+// that is about to lose focus.
+async function flushNoteDraft() {
+  const draft = noteDraft;
+  noteDraft = null;
+  if (!draft || !state.caseId) return;
+  const stored = state.annotations[draft.sid + ":" + draft.rid] || {};
+  if ((stored.note || "") === draft.note) return;
+  const ok = await writeAnnotation(
+    draft.sid,
+    draft.rid,
+    { starred: !!stored.starred, note: draft.note },
+    true,
+  );
+  if (!ok) noteStatus("Note not saved");
 }
 
 async function toggleStar() {
@@ -3321,6 +3376,7 @@ function findingCard(finding) {
 // Opens one record in the Events view without disturbing the evidence tabs.
 async function jumpToRecord(sid, rid) {
   if (!sid || !rid || !state.caseId) return;
+  await flushNoteDraft();
   setView("events");
   if (sid !== state.sessionId) {
     if (state.viewAll) setViewAll(false);
