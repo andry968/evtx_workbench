@@ -1465,32 +1465,7 @@ tr.selected td {
   margin-top: 4px;
 }
 
-/* logon session overlay */
-#sessions-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 250;
-  background: rgba(18, 19, 21, 0.72);
-  backdrop-filter: blur(2px);
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-#sessions-overlay.open {
-  display: flex;
-}
-.sessions-modal {
-  width: min(1180px, 96vw);
-  max-height: 82vh;
-  background: var(--bg2);
-  border: 1px solid var(--border2);
-  border-radius: 8px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
-}
+/* dialogs that share the header bar */
 .sessions-head {
   display: flex;
   align-items: center;
@@ -1516,9 +1491,7 @@ tr.selected td {
   color: var(--text);
 }
 #sessions-body {
-  flex: 1;
   min-height: 0;
-  padding: 12px 14px 14px;
   overflow: auto;
 }
 

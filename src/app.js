@@ -31,6 +31,7 @@ const state = {
   selectedEvent: null,
   selectedFull: null,
   logonSessions: null,
+  logonSessionsSid: null,
   activeTab: "general",
   allEvents: [], // current page events for export
   summaryData: null,
@@ -862,7 +863,8 @@ function resetViewForNewFile() {
   document.getElementById("sv-errors-stat").style.display = "none";
   document.getElementById("detail-content").innerHTML =
     '<div style="color:var(--text-dim);font-size:12px;margin-top:8px;">Select an event to view details.</div>';
-  closeLogonSessions();
+  state.logonSessions = null;
+  state.logonSessionsSid = null;
   document.getElementById("sessions-body").innerHTML = "";
   document
     .querySelectorAll(".dtab")
@@ -1459,20 +1461,14 @@ document
     pivotQuery(btn.dataset.pivot);
   });
 
-// Logon session rows pivot into the main table, then close the overlay.
+// Logon session rows pivot into the main table.
 document
   .getElementById("sessions-body")
   .addEventListener("click", (e) => {
     const row = e.target.closest("[data-pivot]");
     if (!row) return;
-    closeLogonSessions();
+    setView("events");
     pivotQuery(row.dataset.pivot);
-  });
-
-document
-  .getElementById("sessions-overlay")
-  .addEventListener("click", (e) => {
-    if (e.target.id === "sessions-overlay") closeLogonSessions();
   });
 
 document.addEventListener("keydown", (e) => {
@@ -1493,12 +1489,6 @@ document.addEventListener("keydown", (e) => {
   }
   if (document.getElementById("export-overlay").classList.contains("open")) {
     closeExportPanel();
-    return;
-  }
-  if (
-    document.getElementById("sessions-overlay").classList.contains("open")
-  ) {
-    closeLogonSessions();
     return;
   }
   if (
@@ -1580,30 +1570,28 @@ function fmtDuration(sec) {
   return `${r}s`;
 }
 
-function openLogonSessions() {
-  document.getElementById("sessions-overlay").classList.add("open");
-  loadLogonSessions();
-}
-
-function closeLogonSessions() {
-  document.getElementById("sessions-overlay").classList.remove("open");
-}
-
-function loadLogonSessions() {
+function loadLogonSessions(force) {
   const dc = document.getElementById("sessions-body");
-  if (!state.sessionId) {
+  const status = document.getElementById("sessions-status");
+  const scope = document.getElementById("sessions-scope");
+  const sid = state.sessionId;
+  if (!sid) {
+    if (scope) scope.textContent = "";
+    if (status) status.textContent = "";
     dc.innerHTML =
-      '<div class="detail-empty">Open an .evtx file to build logon sessions.</div>';
+      '<div class="view-note">Select an evidence file to build logon sessions.</div>';
     return;
   }
-  if (state.logonSessions) {
+  if (scope) scope.textContent = labelOf(sid);
+  if (!force && state.logonSessions && state.logonSessionsSid === sid) {
     renderLogonSessions(state.logonSessions);
     return;
   }
 
+  if (status) status.textContent = "Building…";
   dc.innerHTML =
     '<div class="detail-empty">Pairing 4624 logons with 4634 logoffs…</div>';
-  fetch(`/logon_sessions/${state.sessionId}`)
+  fetch(`/logon_sessions/${sid}`)
     .then(async (r) => {
       // A server started before this route existed answers with an HTML 404;
       // parse as text first so that shows a real message, not a JSON.parse error.
@@ -1616,14 +1604,18 @@ function loadLogonSessions() {
           "the server did not return JSON — restart it (Ctrl+C, then ./run.sh)",
         );
       }
-      if (!r.ok) throw new Error(j.error || "Session unavailable");
+      if (!r.ok) throw new Error(j.error || "Sessions unavailable");
       return j;
     })
     .then((j) => {
+      if (state.sessionId !== sid) return;
       state.logonSessions = j;
+      state.logonSessionsSid = sid;
+      if (status) status.textContent = "";
       renderLogonSessions(j);
     })
     .catch((err) => {
+      if (status) status.textContent = "";
       dc.innerHTML = `<div class="detail-empty">Could not load logon sessions: ${escHtml(err.message)}</div>`;
     });
 }
@@ -1664,7 +1656,7 @@ function renderLogonSessions(j) {
     .join("");
 
   dc.innerHTML =
-    `<div class="sess-summary">${summary} · click a row to filter by that user</div>` +
+    `<div class="sess-summary">${summary} · click a row to filter events by that user</div>` +
     '<div class="sess-wrap"><table class="sess-table"><thead><tr>' +
     "<th>User</th><th>Logon ID</th><th>Type</th><th>Computer</th><th>IP</th>" +
     "<th>Logon (UTC)</th><th>Logoff (UTC)</th><th>Duration</th>" +
@@ -3194,7 +3186,7 @@ function isTypingTarget(target) {
 }
 
 function blockingOverlayOpen() {
-  return ["goto-overlay", "export-overlay", "sessions-overlay", "mcp-overlay", "confirm-overlay"].some(
+  return ["goto-overlay", "export-overlay", "mcp-overlay", "confirm-overlay"].some(
     (id) => {
       const el = document.getElementById(id);
       return el && (el.classList.contains("open") || el.style.display === "flex");
@@ -3266,7 +3258,7 @@ function setView(view) {
       renderQueryChips(state.query ? state.query.chips : []);
     else el.style.removeProperty("display");
   });
-  ["findings", "flow", "tree"].forEach((name) => {
+  ["findings", "flow", "tree", "sessions"].forEach((name) => {
     const panel = document.getElementById(name + "-view");
     if (panel) panel.style.display = view === name ? "flex" : "none";
   });
@@ -3276,6 +3268,7 @@ function setView(view) {
     renderPinned();
   }
   if (view === "tree") loadTree();
+  if (view === "sessions") loadLogonSessions();
 }
 
 function refreshActiveView() {
@@ -3285,6 +3278,7 @@ function refreshActiveView() {
     renderPinned();
   }
   if (state.view === "tree") loadTree();
+  if (state.view === "sessions") loadLogonSessions(true);
 }
 
 function cycleFinding(step) {

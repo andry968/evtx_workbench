@@ -509,6 +509,14 @@
             >
               Process tree
             </button>
+            <button
+              type="button"
+              class="view-btn"
+              data-view="sessions"
+              onclick="setView('sessions')"
+            >
+              Logon sessions
+            </button>
           </div>
 
           <!-- Toolbar -->
@@ -613,15 +621,6 @@
             </div>
             <button
               type="button"
-              id="sessions-btn"
-              class="export-btn"
-              onclick="openLogonSessions()"
-              title="Pair 4624 logons with 4634 logoffs"
-            >
-              Logon Sessions
-            </button>
-            <button
-              type="button"
               class="export-btn"
               id="export-btn"
               onclick="openExportPanel()"
@@ -690,6 +689,27 @@
               <span class="view-status" id="pinned-count"></span>
             </div>
             <ul id="pinned-list" class="pinned-list"></ul>
+          </div>
+
+          <!-- Logon sessions -->
+          <div id="sessions-view" class="view-panel">
+            <div class="view-head">
+              <span class="view-title">Logon sessions</span>
+              <span class="view-scope" id="sessions-scope"></span>
+              <span class="view-status" id="sessions-status"></span>
+              <button
+                type="button"
+                class="export-btn"
+                onclick="loadLogonSessions(true)"
+              >
+                Refresh
+              </button>
+            </div>
+            <div class="view-note">
+              Logons (4624) paired with logoffs (4634). A session without a
+              matching logoff is still open.
+            </div>
+            <div id="sessions-body"></div>
           </div>
 
           <!-- Process tree (M3) -->
@@ -955,30 +975,6 @@
             </ul>
           </div>
         </aside>
-      </div>
-    </div>
-
-    <!-- Logon sessions overlay -->
-    <div
-      id="sessions-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Logon sessions"
-    >
-      <div class="sessions-modal">
-        <div class="sessions-head">
-          <span>Logon Sessions</span>
-          <button
-            type="button"
-            class="sessions-close"
-            onclick="closeLogonSessions()"
-            title="Close (Esc)"
-            aria-label="Close"
-          >
-            &times;
-          </button>
-        </div>
-        <div id="sessions-body"></div>
       </div>
     </div>
 
