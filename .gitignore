@@ -1,5 +1,7 @@
 # Rust build output
 native/target/
+# GitHub metadata (kept locally, not published)
+.github/
 # Environment and secrets
 .env
 .env.*
