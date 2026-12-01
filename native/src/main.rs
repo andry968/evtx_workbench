@@ -464,7 +464,10 @@ async fn browse_path(
     }
 }
 
-fn browse_dir(allowlist: &evidence::Allowlist, requested: &str) -> Result<serde_json::Value, String> {
+fn browse_dir(
+    allowlist: &evidence::Allowlist,
+    requested: &str,
+) -> Result<serde_json::Value, String> {
     let roots = allowlist.roots();
     if roots.is_empty() {
         return Err("no evidence roots are configured".to_string());
