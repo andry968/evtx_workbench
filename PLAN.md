@@ -3,8 +3,7 @@
 > Versi 2.0 · 2026-12-01 · Bahasa: Indonesia
 > Status: rencana ke depan. Catatan implementasi M0–M5 ada di
 > [`docs/IMPLEMENTATION_LOG.md`](docs/IMPLEMENTATION_LOG.md).
-> `PLAN.md` di-ignore `.gitignore` warisan upstream; agar ikut ter-track:
-> `git add -f PLAN.md`.
+> Dokumen ini ter-track git; perubahan cukup lewat `git add PLAN.md`.
 > Sasaran: workbench DFIR lokal yang lebih cepat dipakai, lebih jujur, dan
 > lebih ramah agent daripada Event Viewer maupun SIEM untuk kasus file `.evtx`.
 
