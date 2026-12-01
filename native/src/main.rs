@@ -1899,12 +1899,9 @@ async fn export_csv(
         .get("include_xml")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    let Some(delimiter) = export::parse_delimiter(
-        params
-            .get("delimiter")
-            .map(String::as_str)
-            .unwrap_or(""),
-    ) else {
+    let Some(delimiter) =
+        export::parse_delimiter(params.get("delimiter").map(String::as_str).unwrap_or(""))
+    else {
         return err(
             StatusCode::BAD_REQUEST,
             "delimiter must be comma, semicolon, tab or pipe",
@@ -1944,10 +1941,14 @@ async fn export_csv(
             }
         })
         .collect();
-    let body =
-        export::render_csv_with_paths(&rows, export::Options { include_xml, delimiter }, &|_| {
-            Some(data.filepath.clone())
-        });
+    let body = export::render_csv_with_paths(
+        &rows,
+        export::Options {
+            include_xml,
+            delimiter,
+        },
+        &|_| Some(data.filepath.clone()),
+    );
 
     Response::builder()
         .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
