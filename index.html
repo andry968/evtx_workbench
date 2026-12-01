@@ -151,6 +151,68 @@
       </div>
     </div>
 
+    <!-- Add evidence: one path, validated and hashed by the server. -->
+    <div
+      id="add-evidence-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Add evidence"
+    >
+      <div class="add-evidence-box">
+        <div class="add-evidence-head">
+          <span class="add-evidence-title">Add evidence</span>
+          <button
+            type="button"
+            class="sessions-close"
+            onclick="closeAddEvidence()"
+            title="Close (Esc)"
+            aria-label="Close"
+          >
+            &times;
+          </button>
+        </div>
+        <div class="add-evidence-body">
+          <label class="add-evidence-field" for="add-evidence-path">
+            Evidence file
+          </label>
+          <div class="path-row">
+            <input
+              type="text"
+              id="add-evidence-path"
+              placeholder="/absolute/path/to/Another.evtx"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button
+              type="button"
+              class="path-browse-btn"
+              onclick="openBrowse('add-evidence-path')"
+              title="Browse for an .evtx file"
+            >
+              Browse
+            </button>
+          </div>
+          <p class="add-evidence-hint">
+            The file stays in place. Only its path is recorded.
+          </p>
+          <div class="add-evidence-error" id="add-evidence-error"></div>
+          <div class="add-evidence-actions">
+            <button type="button" class="mcp-mini" onclick="closeAddEvidence()">
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="rail-btn add-evidence-run"
+              id="add-evidence-run"
+              onclick="addEvidence()"
+            >
+              Add evidence
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Path browser: evidence files are picked from disk, never uploaded. -->
     <div
       id="browse-overlay"
@@ -852,39 +914,11 @@
               type="button"
               class="rail-btn rail-add-evidence"
               id="add-evidence-btn"
-              onclick="toggleAddEvidence()"
-              title="Add another .evtx file to this case by path"
+              onclick="openAddEvidence()"
+              title="Add another .evtx file to this case"
             >
               + Add evidence
             </button>
-            <div id="add-evidence-form" style="display: none">
-              <input
-                type="text"
-                id="add-evidence-path"
-                placeholder="/absolute/path/to/Other.evtx"
-                autocomplete="off"
-                spellcheck="false"
-              />
-              <input
-                type="text"
-                id="add-evidence-label"
-                placeholder="Label (DC01)"
-                autocomplete="off"
-              />
-              <div class="add-evidence-actions">
-                <button type="button" class="mcp-mini" onclick="addEvidence()">
-                  Add
-                </button>
-                <button
-                  type="button"
-                  class="mcp-mini"
-                  onclick="toggleAddEvidence(false)"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-            <div class="add-evidence-error" id="add-evidence-error"></div>
           </div>
           <div class="rail-section">
             <div class="rail-title">Notebook</div>

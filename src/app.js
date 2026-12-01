@@ -660,38 +660,40 @@ function renderRail() {
   });
 }
 
-function toggleAddEvidence(force) {
-  const form = document.getElementById("add-evidence-form");
-  const show = force !== undefined ? force : form.style.display === "none";
-  form.style.display = show ? "flex" : "none";
+function openAddEvidence() {
+  if (!state.caseId) return;
   document.getElementById("add-evidence-error").textContent = "";
-  if (show) document.getElementById("add-evidence-path").focus();
+  document.getElementById("add-evidence-path").value = "";
+  document.getElementById("add-evidence-overlay").classList.add("open");
+  document.getElementById("add-evidence-path").focus();
+}
+
+function closeAddEvidence() {
+  document.getElementById("add-evidence-overlay").classList.remove("open");
 }
 
 async function addEvidence() {
   const err = document.getElementById("add-evidence-error");
+  const button = document.getElementById("add-evidence-run");
   const path = document.getElementById("add-evidence-path").value.trim();
-  const label = document.getElementById("add-evidence-label").value.trim();
   if (!path) {
-    err.textContent = "Paste the absolute path of an .evtx file.";
+    err.textContent = "Enter the path of an .evtx file.";
     return;
   }
-  err.textContent = "Validating the path and hashing the file…";
+  button.disabled = true;
+  err.textContent = "Validating and hashing…";
   const { ok, body } = await api(`/api/cases/${state.caseId}/evidence`, {
     method: "POST",
-    body: JSON.stringify({ path, label }),
+    body: JSON.stringify({ path, label: "" }),
   });
+  button.disabled = false;
   if (!ok) {
-    const roots = (body.allowed_roots || []).join(", ");
-    err.textContent =
-      (body.error || "Could not add the evidence.") +
-      (roots ? ` Allowed roots: ${roots}` : "");
+    err.textContent = body.error || "Could not add this evidence.";
     return;
   }
   err.textContent = "";
-  toggleAddEvidence(false);
+  closeAddEvidence();
   document.getElementById("add-evidence-path").value = "";
-  document.getElementById("add-evidence-label").value = "";
 
   state.evidence = body.evidence || state.evidence;
   state.live = liveMap(body.live);
@@ -1476,6 +1478,12 @@ document.addEventListener("keydown", (e) => {
     closeBrowse();
     return;
   }
+  if (
+    document.getElementById("add-evidence-overlay").classList.contains("open")
+  ) {
+    closeAddEvidence();
+    return;
+  }
   if (document.getElementById("goto-overlay").classList.contains("open")) {
     closeGotoPage();
     return;
@@ -1508,6 +1516,12 @@ document
   .getElementById("browse-overlay")
   .addEventListener("click", (e) => {
     if (e.target.id === "browse-overlay") closeBrowse();
+  });
+
+document
+  .getElementById("add-evidence-overlay")
+  .addEventListener("click", (e) => {
+    if (e.target.id === "add-evidence-overlay") closeAddEvidence();
   });
 
 function renderDetail(ev) {
