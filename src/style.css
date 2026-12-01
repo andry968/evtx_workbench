@@ -2638,6 +2638,167 @@ body.light tbody tr:hover {
 }
 
 /* ==========================================================================
+   Path browser (pick an .evtx file already on disk)
+   ========================================================================== */
+
+.path-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.path-row input {
+  flex: 1;
+  min-width: 0;
+}
+.path-browse-btn {
+  background: transparent;
+  border: 1px solid var(--border2);
+  border-radius: 4px;
+  color: var(--text-dim);
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color 0.15s,
+    border-color 0.15s;
+}
+.path-browse-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+#browse-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 270;
+  background: rgba(18, 19, 21, 0.72);
+  backdrop-filter: blur(2px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+#browse-overlay.open {
+  display: flex;
+}
+.browse-box {
+  width: min(660px, 96vw);
+  max-height: 80vh;
+  background: var(--bg2);
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+.browse-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg3);
+  font-size: 12px;
+  font-weight: 600;
+}
+.browse-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.browse-up {
+  background: transparent;
+  border: 1px solid var(--border2);
+  border-radius: 4px;
+  color: var(--text-dim);
+  width: 26px;
+  height: 25px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.browse-up:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.browse-up:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.browse-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.browse-list {
+  list-style: none;
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  padding: 6px;
+}
+.browse-entry {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.browse-entry:hover {
+  background: var(--bg3);
+}
+.browse-entry .browse-icon {
+  color: var(--text-head);
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.browse-entry.dir .browse-name {
+  color: var(--text);
+}
+.browse-entry.file .browse-name {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.browse-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browse-empty {
+  padding: 16px 10px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.browse-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+}
+.browse-hint {
+  font-size: 10.5px;
+  color: var(--text-head);
+}
+
+/* ==========================================================================
    M3: view switch, findings, case flow, process tree
    ========================================================================== */
 

@@ -432,6 +432,114 @@ async fn list_cases(State(state): State<AppState>) -> Response {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Path browsing (read-only, restricted to the evidence roots)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct BrowseEntry {
+    name: String,
+    path: String,
+    is_dir: bool,
+}
+
+/// Directories shown per listing. A folder with more entries than this is cut
+/// off rather than paged: the analyst can open a subfolder instead.
+const BROWSE_LIMIT: usize = 500;
+
+/// `GET /api/browse?path=<dir>`: the folders and `.evtx` files inside one
+/// allowed root. No path returns the roots themselves, which is where the
+/// dialog starts. Symlinks that resolve outside the roots are dropped, so the
+/// listing cannot describe a folder evidence could never be added from.
+async fn browse_path(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let allowlist = Arc::clone(&state.allowlist);
+    let requested = params.get("path").cloned().unwrap_or_default();
+    match tokio::task::spawn_blocking(move || browse_dir(&allowlist, &requested)).await {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(message)) => err(StatusCode::BAD_REQUEST, &message),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+fn browse_dir(allowlist: &evidence::Allowlist, requested: &str) -> Result<serde_json::Value, String> {
+    let roots = allowlist.roots();
+    if roots.is_empty() {
+        return Err("no evidence roots are configured".to_string());
+    }
+    let inside = |path: &std::path::Path| roots.iter().any(|root| path.starts_with(root));
+
+    if requested.trim().is_empty() {
+        let entries: Vec<BrowseEntry> = roots
+            .iter()
+            .map(|root| BrowseEntry {
+                name: root.display().to_string(),
+                path: root.display().to_string(),
+                is_dir: true,
+            })
+            .collect();
+        return Ok(json!({ "path": null, "parent": null, "entries": entries }));
+    }
+
+    let expanded = evidence::expand_tilde(requested);
+    let dir = std::fs::canonicalize(&expanded).map_err(|e| format!("{expanded}: {e}"))?;
+    if !dir.is_dir() {
+        return Err(format!("{}: not a directory", dir.display()));
+    }
+    if !inside(&dir) {
+        return Err(format!("{}: outside the evidence roots", dir.display()));
+    }
+
+    let mut dirs: Vec<BrowseEntry> = Vec::new();
+    let mut files: Vec<BrowseEntry> = Vec::new();
+    let read = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !inside(&canonical) {
+            continue;
+        }
+        let is_evtx = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("evtx"))
+            .unwrap_or(false);
+        let entry = BrowseEntry {
+            name,
+            path: canonical.display().to_string(),
+            is_dir: meta.is_dir(),
+        };
+        if meta.is_dir() {
+            dirs.push(entry);
+        } else if meta.is_file() && is_evtx {
+            files.push(entry);
+        }
+    }
+    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs.extend(files);
+    dirs.truncate(BROWSE_LIMIT);
+
+    let parent = dir
+        .parent()
+        .filter(|p| inside(p))
+        .map(|p| p.display().to_string());
+    Ok(json!({
+        "path": dir.display().to_string(),
+        "parent": parent,
+        "entries": dirs,
+    }))
+}
+
 async fn get_case(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.cases.load(&id) {
         Ok(manifest) => Json(case_out(&state, manifest)).into_response(),
@@ -2146,6 +2254,7 @@ fn build_app(
         .route("/export/{id}", get(export_csv))
         .route("/api/cases", get(list_cases).post(create_case))
         .route("/api/cases/import", post(import_case))
+        .route("/api/browse", get(browse_path))
         .route(
             "/api/cases/{id}",
             get(get_case).put(update_case).delete(delete_case),
@@ -2663,6 +2772,60 @@ mod tests {
 
         std::fs::remove_dir_all(&allowed).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[tokio::test]
+    async fn browse_lists_folders_and_evtx_files_only_inside_the_roots() {
+        let allowed = temp_dir("browse");
+        std::fs::create_dir(allowed.join("sub")).unwrap();
+        std::fs::write(allowed.join("notes.txt"), b"x").unwrap();
+        std::fs::copy(
+            fixture("DE_RDP_Tunneling_4624.evtx"),
+            allowed.join("Security.evtx"),
+        )
+        .unwrap();
+
+        let env = env_with(&[&allowed], case::Quotas::default(), false);
+
+        // No path lists the roots, so the dialog has a starting point.
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("GET", "/api/browse", None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["entries"].as_array().unwrap().len(), 1);
+
+        let uri = format!(
+            "/api/browse?path={}",
+            allowed.display().to_string().replace(' ', "%20")
+        );
+        let app = test_app(env.state.clone());
+        let response = app.oneshot(request("GET", &uri, None, None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let entries = body["entries"].as_array().unwrap();
+        assert!(entries
+            .iter()
+            .any(|e| e["name"] == "sub" && e["is_dir"] == true));
+        assert!(entries
+            .iter()
+            .any(|e| e["name"] == "Security.evtx" && e["is_dir"] == false));
+        assert!(
+            !entries.iter().any(|e| e["name"] == "notes.txt"),
+            "non-evtx files are not listed"
+        );
+
+        // A directory outside the roots is refused instead of enumerated.
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request("GET", "/api/browse?path=/", None, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        std::fs::remove_dir_all(&allowed).unwrap();
     }
 
     #[tokio::test]

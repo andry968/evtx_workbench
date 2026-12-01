@@ -230,6 +230,96 @@ function caseRow(c) {
   return row;
 }
 
+// ---- Path browser -------------------------------------------------------
+// Evidence is referenced by path, so the browser is a read-only folder view
+// restricted to the configured evidence roots on the server.
+
+let browseTargetId = null;
+let browseCwd = "";
+let browseParent = null;
+
+function openBrowse(targetInputId) {
+  browseTargetId = targetInputId;
+  const input = document.getElementById(targetInputId);
+  const start = input && input.value.trim() ? input.value.trim() : "";
+  document.getElementById("browse-overlay").classList.add("open");
+  loadBrowse(start);
+}
+
+function closeBrowse() {
+  document.getElementById("browse-overlay").classList.remove("open");
+}
+
+function browseReload() {
+  loadBrowse(browseCwd);
+}
+
+function browseUp() {
+  if (browseParent) loadBrowse(browseParent);
+  else if (browseCwd) loadBrowse("");
+}
+
+async function loadBrowse(path) {
+  const list = document.getElementById("browse-list");
+  list.innerHTML = '<li class="browse-empty">Loading…</li>';
+  let response;
+  try {
+    response = await fetch(
+      `/api/browse?path=${encodeURIComponent(path || "")}`,
+      { cache: "no-store" },
+    );
+  } catch (e) {
+    list.innerHTML =
+      '<li class="browse-empty">Cannot reach the server.</li>';
+    return;
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    // A pasted file path is not a folder: fall back to the roots.
+    if (path) return loadBrowse("");
+    list.innerHTML = `<li class="browse-empty">${escHtml(body.error || "Cannot read this folder.")}</li>`;
+    return;
+  }
+
+  browseCwd = body.path || "";
+  browseParent = body.parent || null;
+  document.getElementById("browse-path").textContent =
+    browseCwd || "Evidence roots";
+  document.getElementById("browse-up").disabled = !browseParent && !browseCwd;
+
+  const entries = body.entries || [];
+  list.innerHTML = "";
+  if (!entries.length) {
+    list.innerHTML =
+      '<li class="browse-empty">No folders or .evtx files here.</li>';
+    return;
+  }
+  entries.forEach((entry) => {
+    const li = document.createElement("li");
+    li.className = "browse-entry " + (entry.is_dir ? "dir" : "file");
+    li.title = entry.path;
+    const icon = document.createElement("span");
+    icon.className = "browse-icon";
+    icon.textContent = entry.is_dir ? "▸" : "▤";
+    const name = document.createElement("span");
+    name.className = "browse-name";
+    name.textContent = entry.name;
+    li.appendChild(icon);
+    li.appendChild(name);
+    li.onclick = () => {
+      if (entry.is_dir) loadBrowse(entry.path);
+      else selectBrowsedPath(entry.path);
+    };
+    list.appendChild(li);
+  });
+}
+
+function selectBrowsedPath(path) {
+  const input = browseTargetId && document.getElementById(browseTargetId);
+  if (input) input.value = path;
+  closeBrowse();
+}
+
 // ---- Workspace ----------------------------------------------------------
 
 function enterWorkspace(body, options = {}) {
@@ -1382,6 +1472,10 @@ document
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
+  if (document.getElementById("browse-overlay").classList.contains("open")) {
+    closeBrowse();
+    return;
+  }
   if (document.getElementById("goto-overlay").classList.contains("open")) {
     closeGotoPage();
     return;
@@ -1408,6 +1502,12 @@ document
   .getElementById("export-overlay")
   .addEventListener("click", (e) => {
     if (e.target.id === "export-overlay") closeExportPanel();
+  });
+
+document
+  .getElementById("browse-overlay")
+  .addEventListener("click", (e) => {
+    if (e.target.id === "browse-overlay") closeBrowse();
   });
 
 function renderDetail(ev) {
