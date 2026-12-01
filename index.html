@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <title>DR EVTX WORKBENCH</title>
+    <title>DR EVTX Workbench</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234fb3c9' stroke-width='2'%3E%3Crect x='3' y='3' width='7' height='7'/%3E%3Crect x='14' y='3' width='7' height='7'/%3E%3Crect x='14' y='14' width='7' height='7'/%3E%3Crect x='3' y='14' width='7' height='7'/%3E%3C/svg%3E"
@@ -33,10 +33,10 @@
               <rect x="3" y="14" width="7" height="7" />
             </svg>
           </div>
-          <div class="upload-title">DR EVTX WORKBENCH</div>
+          <div class="upload-title">DR EVTX Workbench</div>
           <div class="upload-sub">
-            Case-based Windows Event Log analysis.<br />
-            Evidence stays at its path — nothing is uploaded or copied.
+            Case-based Windows event log analysis.<br />
+            Evidence is referenced in place. Nothing is copied or uploaded.
           </div>
         </div>
 
@@ -50,7 +50,7 @@
             >
               <span class="welcome-choice-title">New case</span>
               <span class="welcome-choice-sub">
-                Reference an .evtx file by its path and start a fresh case.
+                Start a case from an .evtx file on this machine.
               </span>
             </button>
             <button
@@ -60,13 +60,12 @@
             >
               <span class="welcome-choice-title">Open case</span>
               <span class="welcome-choice-sub">
-                Resume a saved case and its evidence from disk.
+                Reopen a saved case and its evidence.
               </span>
             </button>
           </div>
           <div class="welcome-foot">
-            Path-only · SHA-256 verified on open · Delete case never deletes the
-            evidence file
+            Path-only evidence · SHA-256 verified on open
           </div>
         </div>
 
@@ -112,9 +111,6 @@
               </button>
             </form>
             <div class="upload-sub" id="case-error" style="color: var(--warn)"></div>
-            <div class="welcome-hint">
-              Allowed roots: <span id="welcome-roots">…</span>
-            </div>
           </section>
         </div>
 
@@ -144,8 +140,7 @@
             </div>
           </section>
           <div class="welcome-foot">
-            Path-only · SHA-256 verified on open · Delete case never deletes the
-            evidence file
+            Path-only evidence · SHA-256 verified on open
           </div>
         </div>
       </div>
@@ -284,8 +279,8 @@
     <div id="progress-overlay">
       <div class="progress-box">
         <div class="spinner"></div>
-        <div class="progress-title" id="progress-title">Parsing Event Log</div>
-        <div class="progress-sub" id="progress-msg">Reading file...</div>
+        <div class="progress-title" id="progress-title">Reading evidence</div>
+        <div class="progress-sub" id="progress-msg">Parsing records…</div>
         <div class="progress-track">
           <div class="progress-fill indeterminate" id="progress-fill"></div>
         </div>
@@ -311,7 +306,7 @@
             <rect x="14" y="14" width="7" height="7" />
             <rect x="3" y="14" width="7" height="7" />
           </svg>
-          DR EVTX WORKBENCH
+          DR EVTX Workbench
         </div>
         <div class="file-info" id="title-file-info">No case open</div>
         <div class="title-actions">
@@ -380,7 +375,7 @@
           class="stat warn"
           id="sv-errors-stat"
           style="display: none"
-          title="Records that could not be parsed and were skipped"
+          title="Records the parser skipped"
         >
           <span class="stat-val" id="sv-errors">0</span>
           <span class="stat-label">Parse errors</span>
@@ -464,7 +459,7 @@
           </div>
           <div class="sidebar-section">
             <button class="apply-btn" onclick="applyFilters()">
-              Apply Filters
+              Apply filters
             </button>
           </div>
           <div
@@ -557,7 +552,7 @@
                 class="export-btn"
                 id="mcp-btn"
                 onclick="toggleMcp()"
-                title="Run a read-only MCP server so an agent can read the loaded logs"
+                title="Read-only MCP server for agent access"
                 aria-pressed="false"
               >
                 <span class="mcp-dot"></span><span id="mcp-state">MCP off</span>
@@ -579,7 +574,7 @@
                 onclick="toggleVolumeMenu(event)"
                 aria-haspopup="true"
                 aria-expanded="false"
-                title="Choose the event volume visualization"
+                title="Event volume display"
               >
                 Visualize ▾
               </button>
@@ -592,7 +587,7 @@
                     checked
                     onchange="setTimelineMode('bars')"
                   />
-                  Volume graph (bars)
+                  Bars
                 </label>
                 <label class="tl-mode-label">
                   <input
@@ -601,12 +596,11 @@
                     value="line"
                     onchange="setTimelineMode('line')"
                   />
-                  Volume line (gradient)
+                  Line
                 </label>
                 <div class="col-menu-sep"></div>
                 <label>
-                  <input type="checkbox" id="tl-toggle" checked /> Show
-                  visualization
+                  <input type="checkbox" id="tl-toggle" checked /> Show volume
                 </label>
               </div>
             </div>
@@ -656,8 +650,8 @@
               </button>
             </div>
             <div class="view-note">
-              Rules are transparent and deliberately incomplete. Each card names
-              the rule, the window and the record ids behind it.
+              Rules are transparent and deliberately incomplete. Each result
+              names its rule and the records behind it.
             </div>
             <div id="findings-list" class="finding-list"></div>
           </div>
@@ -682,13 +676,12 @@
               <span class="view-status" id="flow-status"></span>
             </div>
             <div class="view-note hypothesis">
-              <strong>Hypothesis, not proof.</strong> Each row joins records from
-              two evidence files on a shared value. A link is a candidate to
-              check, never a claim that one event caused the other.
+              <strong>Hypothesis, not proof.</strong> Each row joins two records
+              on a shared value. Verify the link before drawing a conclusion.
             </div>
             <div id="flow-list" class="flow-list"></div>
             <div class="view-head pinned-head">
-              <span class="view-title">Pinned to report</span>
+              <span class="view-title">Pinned</span>
               <span class="view-status" id="pinned-count"></span>
             </div>
             <ul id="pinned-list" class="pinned-list"></ul>
@@ -726,8 +719,8 @@
               </button>
             </div>
             <div class="view-note">
-              Built from 4688/4689. A missing parent is reported as an orphan —
-              it is not guessed, and an empty tree means process auditing was off.
+              Derived from process creation events (4688/4689). Unmatched
+              parents appear as orphans.
             </div>
             <div id="tree-list" class="tree-list"></div>
           </div>
@@ -777,7 +770,7 @@
 
           <!-- Table -->
           <div id="event-table-wrap">
-            <div id="empty-state">No events to display. Open an .evtx file.</div>
+            <div id="empty-state">No events match the current filters.</div>
             <table id="event-table" style="display: none">
               <colgroup>
                 <col class="c-level" />
@@ -889,7 +882,7 @@
               <input
                 type="text"
                 id="note-input"
-                placeholder="Note for this record"
+                placeholder="Add a note"
                 autocomplete="off"
                 oninput="onNoteInput()"
                 onkeydown="if (event.key === 'Enter') { event.preventDefault(); saveAnnotation(); }"
@@ -908,7 +901,7 @@
               <div
                 style="color: var(--text-dim); font-size: 12px; margin-top: 8px"
               >
-                Select an event to view details.
+                Select an event to inspect it.
               </div>
             </div>
           </div>
@@ -958,10 +951,10 @@
           </div>
           <div class="rail-section">
             <div class="rail-title">Notebook</div>
-            <div class="rail-note" id="rail-starred">No starred records yet.</div>
+            <div class="rail-note" id="rail-starred">No starred records.</div>
             <div class="rail-sub">Saved searches</div>
             <ul class="saved-search-list" id="saved-search-list">
-              <li class="rail-note">None yet.</li>
+              <li class="rail-note">No saved searches.</li>
             </ul>
             <div class="save-search">
               <input
@@ -1099,7 +1092,7 @@
 
           <label class="export-row export-check" id="export-xml-row">
             <input type="checkbox" id="export-include-xml" />
-            Include raw XML (slower on large evidence)
+            Include raw XML (slower)
           </label>
 
           <div class="export-row">
@@ -1108,8 +1101,7 @@
           </div>
 
           <div class="export-note">
-            Writes into the case directory. Evidence files are never copied or
-            modified.
+            Written to the case folder. Evidence files are never modified.
           </div>
           <div class="export-status" id="export-status"></div>
           <div class="export-actions">
@@ -1186,9 +1178,8 @@
             <span id="mcp-test-out"></span>
           </div>
           <div class="mcp-warn">
-            Any agent connected to this endpoint can read every event in the
-            loaded logs. Enable it only while you are using it, and keep the
-            token private.
+            Any connected agent can read every loaded event. Keep the token
+            private and enable the server only while you need it.
           </div>
           <div class="mcp-section-title">Tools (read-only)</div>
           <ul class="mcp-tools">
@@ -1219,9 +1210,8 @@
             <span id="mcp-copy-out" class="mcp-test-out"></span>
           </div>
           <div class="detail-empty">
-            Reveal shows the existing token without changing it, even after a
-            browser reload. Rotate issues a new token and disconnects every
-            connected agent — only use it when the token is compromised.
+            Reveal shows the current token. Rotate issues a new one and
+            disconnects every connected agent.
           </div>
         </div>
       </div>

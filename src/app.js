@@ -80,9 +80,18 @@ function showCaseError(message) {
 function showProgress(title, msg) {
   const prog = document.getElementById("progress-overlay");
   prog.style.display = "flex";
-  document.getElementById("progress-title").textContent = title || "Parsing";
-  document.getElementById("progress-msg").textContent = msg || "Working...";
+  document.getElementById("progress-title").textContent = title || "Working";
+  document.getElementById("progress-msg").textContent = msg || "Please wait…";
   setProgress(0, true);
+}
+
+// The allowlist roots belong in the server log, not in a dialog: a refusal is
+// enough to explain that the file is out of bounds.
+function caseErrorMessage(body, fallback) {
+  if (body && body.kind === "forbidden") {
+    return "That file is outside the permitted evidence roots.";
+  }
+  return (body && body.error) || fallback;
 }
 
 function hideProgress() {
@@ -162,14 +171,10 @@ async function loadCases() {
     body = await r.json();
   } catch (e) {
     list.innerHTML =
-      '<div class="case-empty">Cannot reach the server. Is it running on port 5001?</div>';
+      '<div class="case-empty">Cannot reach the server.</div>';
     return;
   }
   const cases = body.cases || [];
-  if (body.allowed_roots && body.allowed_roots.length) {
-    document.getElementById("welcome-roots").textContent =
-      body.allowed_roots.join(", ");
-  }
 
   // Resume is opt-in: no automatic parse just because the browser opened.
   const resume = localStorage.getItem(LAST_CASE_KEY);
@@ -177,7 +182,7 @@ async function loadCases() {
   const hit = cases.find((c) => c.case_id === resume);
   if (hit) {
     resumeBtn.style.display = "";
-    resumeBtn.textContent = `Resume last case — ${hit.title}`;
+    resumeBtn.textContent = `Resume “${hit.title}”`;
     resumeBtn.onclick = () => openCaseById(hit.case_id);
   } else {
     resumeBtn.style.display = "none";
@@ -185,8 +190,7 @@ async function loadCases() {
 
   list.innerHTML = "";
   if (!cases.length) {
-    list.innerHTML =
-      '<div class="case-empty">No cases yet. Create one from an .evtx path.</div>';
+    list.innerHTML = '<div class="case-empty">No cases yet. Create one to begin.</div>';
     return;
   }
   cases.forEach((c) => list.appendChild(caseRow(c)));
@@ -207,7 +211,7 @@ function caseRow(c) {
   const meta = document.createElement("div");
   meta.className = "case-row-meta";
   const labels = (c.evidence_labels || []).join(", ") || "no evidence";
-  meta.textContent = `${shortId(c.case_id)} · ${c.evidence_count} evidence · ${labels} · updated ${fmtWhen(c.updated_at)}`;
+  meta.textContent = `${shortId(c.case_id)} · ${c.evidence_count} evidence · ${labels} · modified ${fmtWhen(c.updated_at)}`;
 
   main.appendChild(title);
   main.appendChild(meta);
@@ -347,10 +351,6 @@ function enterWorkspace(body, options = {}) {
   document.getElementById("workspace").style.display = "flex";
   document.getElementById("upload-overlay").style.display = "none";
   document.getElementById("title-file-info").textContent = body.title;
-  if (body.allowed_roots && body.allowed_roots.length) {
-    document.getElementById("welcome-roots").textContent =
-      body.allowed_roots.join(", ");
-  }
   localStorage.setItem(LAST_CASE_KEY, state.caseId);
 
   applyTimezoneUi();
@@ -374,7 +374,7 @@ async function openCaseById(id) {
   const { ok, body } = await api(`/api/cases/${id}/open`, { method: "POST" });
   if (!ok) {
     hideProgress();
-    alert(body.error || "Could not open the case.");
+    alert(caseErrorMessage(body, "Could not open the case."));
     loadCases();
     return;
   }
@@ -415,13 +415,13 @@ async function requestCloseCase() {
 async function deleteCaseById(id, title, count) {
   const ok = await askConfirm(
     "Delete case",
-    `Delete “${title}” with ${count} evidence reference(s)?\n\nThe case manifest and its sessions are removed. Evidence files at their original paths are not deleted.`,
+    `Delete “${title}” with ${count} evidence reference(s)?\n\nThe case is removed. Evidence files stay on disk.`,
     "Delete case",
   );
   if (!ok) return;
   const res = await api(`/api/cases/${id}`, { method: "DELETE" });
   if (!res.ok) {
-    alert(res.body.error || "Delete failed");
+    alert(res.body.error || "Could not delete the case.");
     return;
   }
   if (state.caseId === id) {
@@ -574,7 +574,7 @@ function activateEvidence(id) {
   state.selectedLabel = "";
   document.getElementById("note-strip").style.display = "none";
   document.getElementById("detail-content").innerHTML =
-    '<div style="color:var(--text-dim);font-size:12px;margin-top:8px;">Select an event to view details.</div>';
+    '<div style="color:var(--text-dim);font-size:12px;margin-top:8px;">Select an event to inspect it.</div>';
   renderEvidenceTabs();
   persistUiState();
   if (state.view !== "events") refreshActiveView();
@@ -710,7 +710,7 @@ async function addEvidence() {
   });
   button.disabled = false;
   if (!ok) {
-    err.textContent = body.error || "Could not add this evidence.";
+    err.textContent = caseErrorMessage(body, "Could not add this evidence.");
     return;
   }
   err.textContent = "";
@@ -734,7 +734,7 @@ async function addEvidence() {
 async function removeEvidence(id, label) {
   const ok = await askConfirm(
     "Remove evidence",
-    `Remove “${label}” from this case?\n\nThe evidence file at its original path is not deleted.`,
+    `Remove “${label}” from this case?\n\nThe file stays on disk.`,
     "Remove",
   );
   if (!ok) return;
@@ -816,10 +816,10 @@ function setProgress(pct, indeterminate) {
 async function createCase() {
   const title = document.getElementById("case-title-input").value.trim();
   const path = document.getElementById("case-path-input").value.trim();
-  if (!title) return showCaseError("Give the case a name.");
-  if (!path) return showCaseError("Paste the absolute path of an .evtx file.");
+  if (!title) return showCaseError("Enter a case name.");
+  if (!path) return showCaseError("Select or enter an .evtx file.");
   showCaseError("");
-  showProgress("Opening case", "Validating the path and hashing the file...");
+  showProgress("Opening case", "Validating and hashing the evidence…");
 
   const { ok, body } = await api("/api/cases", {
     method: "POST",
@@ -828,18 +828,14 @@ async function createCase() {
 
   if (!ok) {
     hideProgress();
-    const roots = (body.allowed_roots || []).join(", ");
-    showCaseError(
-      (body.error || "Could not open the case.") +
-        (roots ? ` Allowed roots: ${roots}` : ""),
-    );
+    showCaseError(caseErrorMessage(body, "Could not open the case."));
     return;
   }
 
   const evidence = (body.evidence || [])[0];
   if (!evidence) {
     hideProgress();
-    showCaseError("The case was created without evidence.");
+    showCaseError("The case has no evidence.");
     return;
   }
 
@@ -881,7 +877,7 @@ function resetViewForNewFile() {
   document.getElementById("tb-count").textContent = "— events";
   document.getElementById("sv-errors-stat").style.display = "none";
   document.getElementById("detail-content").innerHTML =
-    '<div style="color:var(--text-dim);font-size:12px;margin-top:8px;">Select an event to view details.</div>';
+    '<div style="color:var(--text-dim);font-size:12px;margin-top:8px;">Select an event to inspect it.</div>';
   state.logonSessions = null;
   state.logonSessionsSid = null;
   document.getElementById("sessions-body").innerHTML = "";
@@ -2247,7 +2243,7 @@ function openExportPanel() {
   if (!state.caseId) return;
   selectExportFormat("csv");
   const scope = state.viewAll
-    ? "All ready evidence"
+    ? "All evidence"
     : labelOf(state.sessionId) || "No evidence selected";
   const filtered = state.totalFiltered
     ? ` · ${state.totalFiltered.toLocaleString()} ${
@@ -3006,7 +3002,7 @@ function renderSavedSearches() {
   if (!ul) return;
   ul.innerHTML = "";
   if (!state.savedSearches.length) {
-    ul.innerHTML = '<li class="rail-note">None yet.</li>';
+    ul.innerHTML = '<li class="rail-note">No saved searches.</li>';
     return;
   }
   state.savedSearches.forEach((s) => {
@@ -3047,12 +3043,12 @@ async function saveSearch() {
   const name = (nameEl.value || "").trim();
   const filter = document.getElementById("search-input").value.trim();
   if (!name) {
-    savedSearchStatus("Name the search first.");
+    savedSearchStatus("Name this search first.");
     nameEl.focus();
     return;
   }
   if (!filter) {
-    savedSearchStatus("Type a query, then save it.");
+    savedSearchStatus("Enter a query to save.");
     return;
   }
   const res = await api(`/api/cases/${state.caseId}/saved-searches`, {
@@ -3447,12 +3443,12 @@ async function loadFindings() {
   document.getElementById("findings-count").textContent = findings.length
     ? String(findings.length)
     : "";
-  status.textContent = `${findings.length} finding${findings.length === 1 ? "" : "s"} · rules ${body.rules_version} · not exhaustive`;
+  status.textContent = `${findings.length} finding${findings.length === 1 ? "" : "s"} · rules ${body.rules_version}`;
   list.innerHTML = "";
   state.findingIndex = -1;
   if (!findings.length) {
     list.innerHTML =
-      '<div class="view-note">No rule fired for these records. That is not a clean bill of health — the rules only look at the event ids they name.</div>';
+      '<div class="view-note">No rule matched these records. That is not a clean bill of health.</div>';
     return;
   }
   findings.forEach((finding) => list.appendChild(findingCard(finding)));
@@ -3540,11 +3536,11 @@ async function loadFlow() {
     return;
   }
   const links = body.links || [];
-  status.textContent = `${links.length} candidate link${links.length === 1 ? "" : "s"}${body.truncated ? " (capped)" : ""} · ±${windowSeconds}s · hypothesis`;
+  status.textContent = `${links.length} candidate link${links.length === 1 ? "" : "s"}${body.truncated ? " (capped)" : ""} · ±${windowSeconds}s`;
   list.innerHTML = "";
   if (!links.length) {
     list.innerHTML =
-      '<div class="view-note">No shared value between evidence inside this window. Widen the window, or the files genuinely do not overlap.</div>';
+      '<div class="view-note">No shared value in this window. Widen it, or the evidence does not overlap.</div>';
     return;
   }
   links.forEach((link) => list.appendChild(flowRow(link)));
@@ -3624,7 +3620,7 @@ function renderPinned() {
   list.innerHTML = "";
   if (!state.pinnedLinks.length) {
     list.innerHTML =
-      '<li class="view-note">Nothing pinned yet. Pin a link to keep it with the case and in the report.</li>';
+      '<li class="view-note">Nothing pinned. Pin a link to keep it with the case.</li>';
     return;
   }
   state.pinnedLinks.forEach((pin, index) => {
