@@ -213,10 +213,13 @@ function caseRow(c) {
   main.appendChild(meta);
   row.appendChild(main);
 
-  const status = document.createElement("span");
-  status.className = "pill pill-" + (c.parse_status || "pending");
-  status.textContent = c.parse_status || "pending";
-  row.appendChild(status);
+  // A ready case needs no badge; parsing and failures do.
+  if (c.parse_status && c.parse_status !== "ready") {
+    const status = document.createElement("span");
+    status.className = "pill pill-" + c.parse_status;
+    status.textContent = c.parse_status;
+    row.appendChild(status);
+  }
 
   const del = document.createElement("button");
   del.type = "button";
@@ -635,9 +638,6 @@ function renderRail() {
     const name = document.createElement("span");
     name.className = "rail-ev-name";
     name.textContent = ev.label;
-    const pill = document.createElement("span");
-    pill.className = "pill pill-" + status;
-    pill.textContent = status;
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "rail-ev-remove";
@@ -648,7 +648,13 @@ function renderRail() {
       removeEvidence(ev.id, ev.label);
     };
     top.appendChild(name);
-    top.appendChild(pill);
+    // "ready" is the normal state; only a problem needs a badge.
+    if (status !== "ready") {
+      const pill = document.createElement("span");
+      pill.className = "pill pill-" + status;
+      pill.textContent = status;
+      top.appendChild(pill);
+    }
     top.appendChild(remove);
 
     const meta = document.createElement("div");
