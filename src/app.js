@@ -7,6 +7,7 @@ const state = {
   loaded: {},
   annotations: {},
   savedSearches: [],
+  starredCache: {},
   viewAll: false,
   view: "events",
   findingIndex: -1,
@@ -35,6 +36,7 @@ const state = {
   activeTab: "general",
   allEvents: [], // current page events for export
   summaryData: null,
+  focusRecord: null,
 };
 
 let searchTimeout = null;
@@ -338,6 +340,7 @@ function enterWorkspace(body, options = {}) {
   state.live = liveMap(body.live);
   state.loaded = {};
   state.annotations = indexAnnotations(body.annotations);
+  state.starredCache = {};
   state.savedSearches = body.saved_searches || [];
 
   const wanted = (body.ui_state && body.ui_state.active_tab) || "";
@@ -359,7 +362,7 @@ function enterWorkspace(body, options = {}) {
   renderEvidenceTabs();
   renderRail();
   renderSavedSearches();
-  renderStarredCount();
+  renderNotebook();
   state.pinnedLinks = body.pinned_links || [];
   setView("events");
 
@@ -2879,10 +2882,11 @@ function noteStatus(text) {
   if (text) setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 2200);
 }
 
-// A note is only written when Save is pressed or Enter is hit, so the draft is
-// tracked per record and flushed before the selection moves. Without that, a
-// note typed and then followed by a row click was silently dropped.
+// Notes and stars write themselves. The note is debounced while typing and
+// flushed on blur, so there is no Save button and no way to lose a draft when
+// the selection moves.
 let noteDraft = null;
+let noteSaveTimer = null;
 
 function noteSelection() {
   const ev = state.selectedFull || state.selectedEvent;
@@ -2899,6 +2903,16 @@ function onNoteInput() {
     rid: sel.rid,
     note: document.getElementById("note-input").value || "",
   };
+  clearTimeout(noteSaveTimer);
+  noteSaveTimer = setTimeout(() => {
+    saveAnnotation();
+  }, 700);
+}
+
+function onNoteBlur() {
+  clearTimeout(noteSaveTimer);
+  if (!noteDraft) return;
+  saveAnnotation();
 }
 
 function renderNoteStrip() {
@@ -2939,7 +2953,7 @@ async function writeAnnotation(sid, recordId, fields, silent) {
     return false;
   }
   state.annotations = indexAnnotations(res.body.annotations);
-  renderStarredCount();
+  renderNotebook();
   return true;
 }
 
@@ -2988,13 +3002,115 @@ async function toggleStar() {
   await saveAnnotation({ starred: !(current && current.starred) });
 }
 
-function renderStarredCount() {
-  const el = document.getElementById("rail-starred");
-  if (!el) return;
+// Resolves one annotation to the event it points at, so the notebook can show
+// what was starred (event id, time, message) without depending on the current
+// search, page or evidence tab.
+async function starredEvent(sid, rid) {
+  const key = sid + ":" + String(rid);
+  if (Object.prototype.hasOwnProperty.call(state.starredCache, key)) {
+    return state.starredCache[key];
+  }
+  try {
+    const response = await fetch(
+      `/event_detail/${sid}/${encodeURIComponent(String(rid))}`,
+      { cache: "no-store" },
+    );
+    if (!response.ok) throw new Error("not found");
+    const event = await response.json();
+    state.starredCache[key] = event;
+    return event;
+  } catch (e) {
+    state.starredCache[key] = null;
+    return null;
+  }
+}
+
+let notebookSeq = 0;
+
+async function renderNotebook() {
+  const list = document.getElementById("starred-list");
+  const note = document.getElementById("rail-starred");
+  if (!list || !note) return;
   const starred = Object.values(state.annotations).filter((a) => a.starred);
-  el.textContent = starred.length
+  note.textContent = starred.length
     ? `${starred.length} starred record(s)`
     : "No starred records yet.";
+  const seq = ++notebookSeq;
+  if (!starred.length) {
+    list.innerHTML = "";
+    return;
+  }
+  const entries = await Promise.all(
+    starred.map(async (annotation) => ({
+      annotation,
+      event: await starredEvent(annotation.session_id, annotation.record_id),
+    })),
+  );
+  if (seq !== notebookSeq) return;
+  entries.sort((a, b) => {
+    const ta = a.event && a.event.ts != null ? a.event.ts : -Infinity;
+    const tb = b.event && b.event.ts != null ? b.event.ts : -Infinity;
+    return tb - ta;
+  });
+  list.innerHTML = "";
+  entries.forEach(({ annotation, event }) => {
+    const sid = annotation.session_id;
+    const rid = String(annotation.record_id);
+    const li = document.createElement("li");
+    li.className = "starred-row";
+    li.dataset.sid = sid;
+    li.dataset.rid = rid;
+    li.title = "Open this record in the Events view";
+    const ev = event || {};
+    const label = labelOf(sid) || sid.slice(0, 8);
+    const when = ev.ts != null ? fmtTs(ev.ts) : ev.time || "time unknown";
+    const eid = ev.event_id != null ? `EID ${ev.event_id}` : "event";
+    const message =
+      (ev.message || "").trim().slice(0, 140) || "Event detail unavailable";
+    const title = document.createElement("span");
+    title.className = "starred-title";
+    title.textContent = `${eid} · ${label}`;
+    const meta = document.createElement("span");
+    meta.className = "starred-meta";
+    meta.textContent = `${when} · #${rid}`;
+    const msg = document.createElement("span");
+    msg.className = "starred-msg";
+    msg.textContent = message;
+    const body = document.createElement("span");
+    body.className = "starred-body";
+    body.appendChild(title);
+    body.appendChild(meta);
+    body.appendChild(msg);
+    if (annotation.note) {
+      const draft = document.createElement("span");
+      draft.className = "starred-note";
+      draft.textContent = annotation.note;
+      body.appendChild(draft);
+    }
+    const unstar = document.createElement("button");
+    unstar.type = "button";
+    unstar.className = "starred-unstar";
+    unstar.textContent = "★";
+    unstar.title = "Remove this star";
+    unstar.onclick = async (e) => {
+      e.stopPropagation();
+      const ok = await writeAnnotation(
+        sid,
+        rid,
+        { starred: false, note: annotation.note || "" },
+        false,
+      );
+      if (ok) {
+        renderTable(state.allEvents);
+        renderNoteStrip();
+        noteStatus("Removed from notebook");
+      }
+    };
+    li.appendChild(unstar);
+    li.appendChild(body);
+    li.onclick = () => jumpToRecord(sid, rid);
+    list.appendChild(li);
+  });
 }
 
 function renderSavedSearches() {

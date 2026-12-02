@@ -882,19 +882,11 @@
               <input
                 type="text"
                 id="note-input"
-                placeholder="Add a note"
+                placeholder="Add a note (saved automatically)"
                 autocomplete="off"
                 oninput="onNoteInput()"
-                onkeydown="if (event.key === 'Enter') { event.preventDefault(); saveAnnotation(); }"
+                onblur="onNoteBlur()"
               />
-              <button
-                type="button"
-                class="mcp-mini"
-                onclick="saveAnnotation()"
-                title="Save this note (Enter)"
-              >
-                Save
-              </button>
               <span id="note-status" class="note-status"></span>
             </div>
             <div id="detail-content">
@@ -951,6 +943,7 @@
           </div>
           <div class="rail-section">
             <div class="rail-title">Notebook</div>
+            <ul class="starred-list" id="starred-list"></ul>
             <div class="rail-note" id="rail-starred">No starred records.</div>
             <div class="rail-sub">Saved searches</div>
             <ul class="saved-search-list" id="saved-search-list">
