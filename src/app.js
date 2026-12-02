@@ -2932,7 +2932,10 @@ function renderNoteStrip() {
   star.textContent = a.starred ? "★" : "☆";
   star.classList.toggle("on", !!a.starred);
   star.setAttribute("aria-pressed", a.starred ? "true" : "false");
-  document.getElementById("note-input").value = a.note || "";
+  const noteInput = document.getElementById("note-input");
+  // Never overwrite the field while it has focus: an autosave reply can land
+  // halfway through the next word otherwise.
+  if (document.activeElement !== noteInput) noteInput.value = a.note || "";
   noteDraft = null;
 }
 

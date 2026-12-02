@@ -3175,6 +3175,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn events_focus_record_returns_the_page_that_holds_the_record() {
+        let evidence_dir = temp_dir("focus");
+        let file = evidence_dir.join("DC01.evtx");
+        std::fs::copy(
+            fixture("CA_4624_4625_LogonType2_LogonProc_chrome.evtx"),
+            &file,
+        )
+        .unwrap();
+
+        let env = env_with(&[&evidence_dir], case::Quotas::default(), false);
+        let app = test_app(env.state.clone());
+        let (status, body) = create_case(app, &file.display().to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let case_id = body["case_id"].as_str().unwrap().to_string();
+        let app = test_app(env.state.clone());
+        let readiness = wait_ready(app, &case_id).await;
+        let evidence_id = readiness["evidence"][0]["id"].as_str().unwrap();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request(
+                "GET",
+                &format!("/events/{evidence_id}?per_page=1&page=3"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let third = body_json(response).await;
+        let third_id = third["events"][0]["record_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let app = test_app(env.state.clone());
+        let response = app
+            .oneshot(request(
+                "GET",
+                &format!("/events/{evidence_id}?per_page=1&focus_record={third_id}"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let focused = body_json(response).await;
+        assert_eq!(focused["page"], 3);
+        assert_eq!(focused["events"][0]["record_id"], third_id.as_str());
+    }
+
+    #[tokio::test]
     async fn merged_events_and_overview_span_every_ready_evidence() {
         let evidence_dir = temp_dir("evidence");
         let first = evidence_dir.join("DC01.evtx");
