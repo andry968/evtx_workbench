@@ -382,6 +382,50 @@
         </div>
       </div>
 
+      <!-- View switch: events table, findings, case flow, process tree -->
+      <div id="view-switch" role="tablist" aria-label="View">
+        <button
+          type="button"
+          class="view-btn active"
+          data-view="events"
+          onclick="setView('events')"
+        >
+          Events
+        </button>
+        <button
+          type="button"
+          class="view-btn"
+          data-view="findings"
+          onclick="setView('findings')"
+        >
+          Findings <span class="view-count" id="findings-count"></span>
+        </button>
+        <button
+          type="button"
+          class="view-btn"
+          data-view="flow"
+          onclick="setView('flow')"
+        >
+          Case flow
+        </button>
+        <button
+          type="button"
+          class="view-btn"
+          data-view="tree"
+          onclick="setView('tree')"
+        >
+          Process tree
+        </button>
+        <button
+          type="button"
+          class="view-btn"
+          data-view="sessions"
+          onclick="setView('sessions')"
+        >
+          Logon sessions
+        </button>
+      </div>
+
       <!-- Main -->
       <div id="main">
         <!-- Sidebar -->
@@ -513,50 +557,6 @@
 
         <!-- Center -->
         <div id="center">
-          <!-- View switch: events table, findings, case flow, process tree -->
-          <div id="view-switch" role="tablist" aria-label="View">
-            <button
-              type="button"
-              class="view-btn active"
-              data-view="events"
-              onclick="setView('events')"
-            >
-              Events
-            </button>
-            <button
-              type="button"
-              class="view-btn"
-              data-view="findings"
-              onclick="setView('findings')"
-            >
-              Findings <span class="view-count" id="findings-count"></span>
-            </button>
-            <button
-              type="button"
-              class="view-btn"
-              data-view="flow"
-              onclick="setView('flow')"
-            >
-              Case flow
-            </button>
-            <button
-              type="button"
-              class="view-btn"
-              data-view="tree"
-              onclick="setView('tree')"
-            >
-              Process tree
-            </button>
-            <button
-              type="button"
-              class="view-btn"
-              data-view="sessions"
-              onclick="setView('sessions')"
-            >
-              Logon sessions
-            </button>
-          </div>
-
           <!-- Toolbar -->
           <div id="toolbar">
             <div id="search-wrap">
