@@ -3322,8 +3322,7 @@ function renderShortcutGuide() {
   ).join("");
 }
 
-const SHORTCUT_PREF = "evtxShortcutGuide";
-
+// The guide starts collapsed on every open: it is a reference, not chrome.
 function applyShortcutGuide(expanded) {
   const hint = document.getElementById("shortcut-hint");
   if (!hint) return;
@@ -3337,11 +3336,6 @@ function toggleShortcutGuide() {
   const hint = document.getElementById("shortcut-hint");
   const expanded = hint.classList.contains("collapsed");
   applyShortcutGuide(expanded);
-  try {
-    localStorage.setItem(SHORTCUT_PREF, expanded ? "1" : "0");
-  } catch (e) {
-    /* private mode: the guide still toggles for this page */
-  }
 }
 
 function isTypingTarget(target) {
@@ -3919,7 +3913,7 @@ async function loadTree() {
 // INIT
 setRailHidden(railHiddenPreference());
 renderShortcutGuide();
-applyShortcutGuide(localStorage.getItem(SHORTCUT_PREF) !== "0");
+applyShortcutGuide(false);
 loadMcpStatus();
 loadColumnPrefs();
 applyColumnVisibility();
