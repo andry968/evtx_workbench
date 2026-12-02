@@ -2029,7 +2029,7 @@ tr.selected td {
   border: 1px solid var(--border2);
   border-radius: 10px;
   padding: 30px 34px 22px;
-  width: min(1040px, 94vw);
+  width: min(820px, 94vw);
   max-height: 92vh;
   overflow-y: auto;
 }
@@ -2849,9 +2849,6 @@ body.light tbody tr:hover {
 }
 
 /* Welcome: keep the primary action on one line and give the panels room */
-.welcome-box {
-  width: min(1120px, 94vw);
-}
 .welcome-panel .upload-file-btn {
   white-space: nowrap;
 }
