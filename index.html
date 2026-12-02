@@ -919,15 +919,6 @@
                   />
                   All
                 </label>
-                <button
-                  type="button"
-                  class="rail-hide"
-                  onclick="setRailHidden(true)"
-                  title="Hide the case panel"
-                  aria-label="Hide the case panel"
-                >
-                  ›
-                </button>
               </span>
             </div>
             <ul class="rail-evidence" id="rail-evidence"></ul>
@@ -979,6 +970,16 @@
             </div>
           </div>
         </aside>
+
+        <button
+          type="button"
+          id="rail-hide"
+          onclick="setRailHidden(true)"
+          title="Hide the case panel"
+          aria-label="Hide the case panel"
+        >
+          ›
+        </button>
 
         <button
           type="button"
