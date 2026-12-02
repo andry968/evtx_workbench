@@ -1301,7 +1301,12 @@ async function loadEvents() {
 
   const tableWrap = document.getElementById("event-table-wrap");
   tableWrap.classList.add("is-loading");
-  document.getElementById("tb-count").textContent = "Loading…";
+  // Keep the total visible while paging: the count only refreshes when the
+  // request finishes, so it never flashes back to a loading label.
+  const countEl = document.getElementById("tb-count");
+  if (!countEl.textContent || countEl.textContent === "— events") {
+    countEl.textContent = "Loading…";
+  }
 
   // Discard stale responses: abort the previous request and ignore out-of-order replies.
   const seq = ++eventsReqSeq;
