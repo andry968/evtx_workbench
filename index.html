@@ -433,23 +433,54 @@
           </div>
           <div class="sidebar-section">
             <div class="sidebar-title">Event ID</div>
-            <input
-              class="filter-input"
-              type="number"
-              id="eid-filter"
-              placeholder="e.g. 4624"
-              title="Filter by Event ID (I)"
-            />
+            <div class="filter-wrap">
+              <input
+                class="filter-input"
+                type="text"
+                inputmode="numeric"
+                id="eid-filter"
+                placeholder="e.g. 4624"
+                title="Filter by Event ID (I). Press Enter to apply."
+                oninput="updateFilterClearButtons()"
+                onkeydown="onFilterKeydown(event)"
+              />
+              <button
+                type="button"
+                class="filter-clear"
+                id="eid-filter-clear"
+                onclick="clearFilter('eid-filter')"
+                aria-label="Clear Event ID filter"
+                title="Clear filter"
+                hidden
+              >
+                ×
+              </button>
+            </div>
           </div>
           <div class="sidebar-section">
             <div class="sidebar-title">Source</div>
-            <input
-              class="filter-input"
-              type="text"
-              id="src-filter"
-              placeholder="Filter source..."
-              title="Filter by provider (R)"
-            />
+            <div class="filter-wrap">
+              <input
+                class="filter-input"
+                type="text"
+                id="src-filter"
+                placeholder="Filter source..."
+                title="Filter by provider (R). Press Enter to apply."
+                oninput="updateFilterClearButtons()"
+                onkeydown="onFilterKeydown(event)"
+              />
+              <button
+                type="button"
+                class="filter-clear"
+                id="src-filter-clear"
+                onclick="clearFilter('src-filter')"
+                aria-label="Clear source filter"
+                title="Clear filter"
+                hidden
+              >
+                ×
+              </button>
+            </div>
           </div>
           <div class="sidebar-section">
             <label class="notable-toggle">

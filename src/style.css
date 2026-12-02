@@ -336,7 +336,7 @@ body.rail-hidden #case-rail {
   transition:
     border-color 0.15s,
     box-shadow 0.15s;
-  margin-bottom: 6px;
+  margin-bottom: 0;
 }
 .filter-input:focus {
   border-color: var(--accent);
@@ -344,6 +344,39 @@ body.rail-hidden #case-rail {
 }
 .filter-input::placeholder {
   color: var(--text-head);
+}
+.filter-wrap {
+  position: relative;
+  margin-bottom: 6px;
+}
+.filter-wrap .filter-input {
+  padding-right: 26px;
+}
+.filter-clear {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  color: var(--text-head);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.filter-clear:hover {
+  color: var(--text);
+  background: var(--bg2);
+}
+.filter-clear[hidden] {
+  display: none;
 }
 .apply-btn {
   width: 100%;

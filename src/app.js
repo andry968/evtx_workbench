@@ -874,6 +874,7 @@ function resetViewForNewFile() {
   document.getElementById("eid-filter").value = "";
   document.getElementById("src-filter").value = "";
   document.getElementById("notable-filter").checked = false;
+  updateFilterClearButtons();
   document.getElementById("event-tbody").innerHTML = "";
   document.getElementById("query-chips").innerHTML = "";
   document.getElementById("query-chips").style.display = "none";
@@ -1887,10 +1888,35 @@ function applyQuery() {
   state.eidFilter = document.getElementById("eid-filter").value.trim();
   state.srcFilter = document.getElementById("src-filter").value.trim();
   state.notableOnly = document.getElementById("notable-filter").checked;
+  updateFilterClearButtons();
 
   renderQueryChips(parsed.chips);
   state.page = 1;
   loadEvents();
+}
+
+// The sidebar filters apply on Enter; the Apply button stays as a fallback.
+function onFilterKeydown(e) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  applyFilters();
+}
+
+function clearFilter(id) {
+  const input = document.getElementById(id);
+  if (!input) return;
+  input.value = "";
+  updateFilterClearButtons();
+  applyFilters();
+  input.focus();
+}
+
+function updateFilterClearButtons() {
+  ["eid-filter", "src-filter"].forEach((id) => {
+    const input = document.getElementById(id);
+    const button = document.getElementById(id + "-clear");
+    if (input && button) button.hidden = !input.value.trim();
+  });
 }
 
 function applyFilters() {
@@ -1908,6 +1934,7 @@ function applyFilters() {
   state.eidFilter = document.getElementById("eid-filter").value.trim();
   state.srcFilter = document.getElementById("src-filter").value.trim();
   state.notableOnly = document.getElementById("notable-filter").checked;
+  updateFilterClearButtons();
   hideSuggestions();
   state.page = 1;
   loadEvents();
@@ -3619,6 +3646,7 @@ function clearFiltersForJump() {
   document.getElementById("eid-filter").value = "";
   document.getElementById("src-filter").value = "";
   document.getElementById("notable-filter").checked = false;
+  updateFilterClearButtons();
   state.query = null;
   state.search = "";
   state.levelFilter = [];
