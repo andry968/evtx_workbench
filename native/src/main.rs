@@ -956,7 +956,7 @@ async fn case_events(
         Err(e) => return case_err(e),
     };
     let prepared = case_evidence(&state, &manifest);
-    let page = int_param(&params, "page", 1, 1, 1_000_000);
+    let mut page = int_param(&params, "page", 1, 1, 1_000_000);
     let per_page = int_param(&params, "per_page", 100, 1, PER_PAGE_MAX);
 
     let mut merged: Vec<(usize, u32)> = Vec::new();
@@ -1012,6 +1012,19 @@ async fn case_events(
     }
 
     let total = merged.len();
+    if let Some(focus) = params
+        .get("focus_record")
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        let focus_session = params.get("focus_session").map(String::as_str);
+        if let Some(pos) = merged.iter().position(|&(si, i)| {
+            let event = &prepared[si].1.as_ref().unwrap().events[i as usize];
+            event.record_id.parse::<u64>().ok() == Some(focus)
+                && focus_session.map_or(true, |sid| prepared[si].0.id == sid)
+        }) {
+            page = pos / per_page + 1;
+        }
+    }
     let start = (page - 1).saturating_mul(per_page);
     let end = (start + per_page).min(total);
     let events = if start >= total {
@@ -1907,10 +1920,24 @@ async fn events(
         return err(StatusCode::NOT_FOUND, "Not ready");
     };
 
-    let page = int_param(&params, "page", 1, 1, 1_000_000);
+    let mut page = int_param(&params, "page", 1, 1, 1_000_000);
     let per_page = int_param(&params, "per_page", 100, 1, PER_PAGE_MAX);
 
     let idxs = query::filter_events(&data, &params);
+    // A caller that knows the record it wants (notebook, findings, process
+    // tree, logon session) should land on the page that holds it instead of
+    // page 1. Unknown records leave the requested page alone.
+    if let Some(focus) = params
+        .get("focus_record")
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        if let Some(pos) = idxs
+            .iter()
+            .position(|&i| data.events[i as usize].record_id.parse::<u64>().ok() == Some(focus))
+        {
+            page = pos / per_page + 1;
+        }
+    }
     let total_filtered = idxs.len();
     let start = (page - 1).saturating_mul(per_page);
     let end = (start + per_page).min(total_filtered);

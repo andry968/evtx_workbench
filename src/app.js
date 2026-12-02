@@ -1283,6 +1283,12 @@ function buildEventParams() {
     params.set("dir", sortDir === 1 ? "asc" : "desc");
   }
 
+  if (state.focusRecord) {
+    params.set("focus_record", String(state.focusRecord.rid));
+    if (state.focusRecord.sid)
+      params.set("focus_session", String(state.focusRecord.sid));
+  }
+
   return params;
 }
 
@@ -1352,6 +1358,8 @@ function renderTable(events) {
   events.forEach((ev) => {
     const tr = document.createElement("tr");
     tr.dataset.level = ev.level;
+    tr.dataset.recordId = String(ev.record_id);
+    tr.dataset.sessionId = ev.session_id || state.sessionId || "";
     if (ev.notable) tr.classList.add("notable");
     const rowSid = ev.session_id || state.sessionId;
     const starred = state.annotations[rowSid + ":" + String(ev.record_id)]
@@ -1479,14 +1487,13 @@ document
     pivotQuery(btn.dataset.pivot);
   });
 
-// Logon session rows pivot into the main table.
+// Logon session rows open the 4624 record that started the session.
 document
   .getElementById("sessions-body")
   .addEventListener("click", (e) => {
-    const row = e.target.closest("[data-pivot]");
+    const row = e.target.closest("[data-record-id]");
     if (!row) return;
-    setView("events");
-    pivotQuery(row.dataset.pivot);
+    jumpToRecord(state.sessionId, row.dataset.recordId);
   });
 
 document.addEventListener("keydown", (e) => {
@@ -1655,11 +1662,8 @@ function renderLogonSessions(j) {
   const rows = list
     .map((s) => {
       const user = escHtml(s.user || "—");
-      const pivot = s.user
-        ? ` data-pivot="${escHtml(`user:"${s.user}"`)}"`
-        : "";
       return (
-        `<tr class="sess-row"${pivot} title="Filter by ${user}">` +
+        `<tr class="sess-row" data-record-id="${escHtml(String(s.record_id))}" title="Open the 4624 logon record">` +
         `<td>${user}</td>` +
         `<td>${escHtml(s.logon_id)}</td>` +
         `<td>${escHtml(s.logon_type || "—")}</td>` +
@@ -1674,7 +1678,7 @@ function renderLogonSessions(j) {
     .join("");
 
   dc.innerHTML =
-    `<div class="sess-summary">${summary} · click a row to filter events by that user</div>` +
+    `<div class="sess-summary">${summary} · click a row to open its 4624 logon record</div>` +
     '<div class="sess-wrap"><table class="sess-table"><thead><tr>' +
     "<th>User</th><th>Logon ID</th><th>Type</th><th>Computer</th><th>IP</th>" +
     "<th>Logon (UTC)</th><th>Logoff (UTC)</th><th>Duration</th>" +
@@ -3600,28 +3604,104 @@ function findingCard(finding) {
   return card;
 }
 
-// Opens one record in the Events view without disturbing the evidence tabs.
+// True when the Events view can show this record without changing the active
+// evidence, the all-evidence mode or the current filters.
+function eventRowFor(sid, rid) {
+  return [...document.querySelectorAll("#event-tbody tr")].find(
+    (tr) =>
+      tr.dataset.recordId === String(rid) &&
+      (!sid || tr.dataset.sessionId === String(sid)),
+  );
+}
+
+function clearFiltersForJump() {
+  document.getElementById("search-input").value = "";
+  document.querySelectorAll(".lvl-check").forEach((c) => {
+    c.checked = true;
+  });
+  document.getElementById("eid-filter").value = "";
+  document.getElementById("src-filter").value = "";
+  document.getElementById("notable-filter").checked = false;
+  state.query = null;
+  state.search = "";
+  state.levelFilter = [];
+  state.noLevels = false;
+  state.eidFilter = "";
+  state.srcFilter = "";
+  state.notableOnly = false;
+  state.timeFrom = null;
+  state.timeTo = null;
+  state.page = 1;
+  renderQueryChips([]);
+  updateTimeRangeUI();
+}
+
+// Opens one record in the Events view: switch evidence if needed, load the
+// page that contains it, select its row and scroll it into view. The same
+// path backs findings, case flow, the process tree, logon sessions and the
+// notebook, so a clicked pointer always lands on the log line itself.
 async function jumpToRecord(sid, rid) {
-  if (!sid || !rid || !state.caseId) return;
+  if (!sid || rid == null || !state.caseId) return;
+  const recordId = String(rid);
   await flushNoteDraft();
   setView("events");
+  if (state.viewAll) setViewAll(false);
+
+  const live = state.live[sid];
   if (sid !== state.sessionId) {
-    if (state.viewAll) setViewAll(false);
-    activateEvidence(sid);
+    state.sessionId = sid;
+    state.page = 1;
+    state.selectedEvent = null;
+    state.selectedFull = null;
+    state.selectedSessionId = null;
+    state.selectedLabel = "";
+    renderEvidenceTabs();
+    renderRail();
+    persistUiState();
+    if (live && live.status === "ready") loadSummary(sid);
   }
+
+  state.focusRecord = { sid, rid: recordId };
+  await loadEvents();
+  let row = eventRowFor(sid, recordId);
+  if (!row) {
+    // The active filters hide the record; navigation wins over the filter.
+    clearFiltersForJump();
+    state.focusRecord = { sid, rid: recordId };
+    await loadEvents();
+    row = eventRowFor(sid, recordId);
+  }
+  state.focusRecord = null;
+
+  const event =
+    state.allEvents.find(
+      (ev) =>
+        String(ev.record_id) === recordId &&
+        (!sid || String(ev.session_id || state.sessionId) === String(sid)),
+    ) || null;
+  if (row && event) {
+    await selectEvent(event, row);
+    row.scrollIntoView({ block: "center", behavior: "smooth" });
+    return;
+  }
+
+  // The record is on a page the table cannot reach (evidence still parsing,
+  // unusual filters). Still open its detail so the click is never a no-op.
   let response;
   try {
-    response = await fetch(`/event_detail/${sid}/${rid}`, { cache: "no-store" });
+    response = await fetch(`/event_detail/${sid}/${recordId}`, {
+      cache: "no-store",
+    });
   } catch (e) {
     return;
   }
   if (!response.ok) return;
-  const event = await response.json();
+  const detail = await response.json();
   state.selectedEvent = null;
-  state.selectedFull = event;
+  state.selectedFull = detail;
   state.selectedSessionId = sid;
   state.selectedLabel = labelOf(sid);
-  renderDetail(event);
+  renderDetail(detail);
   renderNoteStrip();
 }
 
