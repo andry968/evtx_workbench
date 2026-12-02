@@ -6,7 +6,6 @@ const state = {
   live: {},
   loaded: {},
   annotations: {},
-  savedSearches: [],
   starredCache: {},
   viewAll: false,
   view: "events",
@@ -341,7 +340,6 @@ function enterWorkspace(body, options = {}) {
   state.loaded = {};
   state.annotations = indexAnnotations(body.annotations);
   state.starredCache = {};
-  state.savedSearches = body.saved_searches || [];
 
   const wanted = (body.ui_state && body.ui_state.active_tab) || "";
   state.sessionId = state.evidence.some((e) => e.id === wanted)
@@ -361,7 +359,6 @@ function enterWorkspace(body, options = {}) {
   resetViewForNewFile();
   renderEvidenceTabs();
   renderRail();
-  renderSavedSearches();
   renderNotebook();
   state.pinnedLinks = body.pinned_links || [];
   setView("events");
@@ -3145,88 +3142,6 @@ async function renderNotebook() {
     li.onclick = () => jumpToRecord(sid, rid);
     list.appendChild(li);
   });
-}
-
-function renderSavedSearches() {
-  const ul = document.getElementById("saved-search-list");
-  if (!ul) return;
-  ul.innerHTML = "";
-  if (!state.savedSearches.length) {
-    ul.innerHTML = '<li class="rail-note">No saved searches.</li>';
-    return;
-  }
-  state.savedSearches.forEach((s) => {
-    const li = document.createElement("li");
-    li.className = "saved-search";
-    const apply = document.createElement("button");
-    apply.type = "button";
-    apply.className = "saved-search-name";
-    apply.textContent = s.name;
-    apply.title = s.filter;
-    apply.onclick = () => applySavedSearch(s.filter);
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "saved-search-del";
-    del.textContent = "×";
-    del.title = "Delete this saved search";
-    del.onclick = () => deleteSavedSearch(s.name);
-    li.appendChild(apply);
-    li.appendChild(del);
-    ul.appendChild(li);
-  });
-}
-
-function applySavedSearch(filter) {
-  const input = document.getElementById("search-input");
-  input.value = filter || "";
-  applyQuery();
-}
-
-function savedSearchStatus(text) {
-  const el = document.getElementById("saved-search-status");
-  if (el) el.textContent = text || "";
-}
-
-async function saveSearch() {
-  if (!state.caseId) return;
-  const nameEl = document.getElementById("saved-search-name");
-  const name = (nameEl.value || "").trim();
-  const filter = document.getElementById("search-input").value.trim();
-  if (!name) {
-    savedSearchStatus("Name this search first.");
-    nameEl.focus();
-    return;
-  }
-  if (!filter) {
-    savedSearchStatus("Enter a query to save.");
-    return;
-  }
-  const res = await api(`/api/cases/${state.caseId}/saved-searches`, {
-    method: "PUT",
-    body: JSON.stringify({ name, filter }),
-  });
-  if (!res.ok) {
-    savedSearchStatus(res.body.error || "Could not save the search.");
-    return;
-  }
-  state.savedSearches = res.body.saved_searches || [];
-  nameEl.value = "";
-  savedSearchStatus("Saved.");
-  renderSavedSearches();
-}
-
-async function deleteSavedSearch(name) {
-  if (!state.caseId) return;
-  const res = await api(
-    `/api/cases/${state.caseId}/saved-searches/${encodeURIComponent(name)}`,
-    { method: "DELETE" },
-  );
-  if (!res.ok) {
-    savedSearchStatus(res.body.error || "Could not delete the saved search.");
-    return;
-  }
-  state.savedSearches = res.body.saved_searches || [];
-  renderSavedSearches();
 }
 
 // ===========================================================================

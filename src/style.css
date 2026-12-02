@@ -2696,34 +2696,6 @@ tr.selected td {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.saved-search-list {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-bottom: 8px;
-}
-.saved-search {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-.saved-search-name {
-  flex: 1;
-  text-align: left;
-  background: none;
-  border: none;
-  color: var(--text-dim);
-  font-size: 11px;
-  cursor: pointer;
-  padding: 2px 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.saved-search-name:hover {
-  color: var(--accent);
-}
 .saved-search-del {
   background: none;
   border: none;
@@ -2733,19 +2705,6 @@ tr.selected td {
 }
 .saved-search-del:hover {
   color: var(--crit);
-}
-.save-search {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.save-search input {
-  background: var(--bg3);
-  border: 1px solid var(--border2);
-  color: var(--text);
-  border-radius: 4px;
-  padding: 5px 7px;
-  font-size: 11px;
 }
 /* shortcut guide: pinned to the bottom-right corner of the rail */
 #shortcut-hint {
