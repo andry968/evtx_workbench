@@ -57,7 +57,7 @@ question has one tool.
 | `list_sessions` | — | Every loaded session, newest first: id, file label, event count, parse errors, first/last timestamp, status. Capped at 500 rows; `total` and `truncated` say when more exist |
 | `get_summary` | `session_id`, `from`, `to`, `include_health` | Totals, parse issues, level counts, top sources, top event IDs (with catalog titles and triage priority), timeline. `from`/`to` recompute the timeline; `include_health` adds `chunks_total`, `chunks_failed`, `parsed_events` and the issue sample |
 | `search_events` | `session_id` + filters, `page`, `per_page` | Filtered, paged events (default 50, max 200 per page) |
-| `search_across_sessions` | `session_ids` + filters, `per_session_limit` | One filter set over several sessions. Rows carry `session_id`; `per_session` reports matches vs rows returned per session. 200 rows total, 50 per session by default. No paging or sort |
+| `case_events` | `case_id` + filters, `sort`, `dir`, `page`, `per_page` | One filter set over every evidence of a case, merged into a single time-ordered (or level-ordered) timeline. Rows carry `session_id` and the evidence label; `sessions` reports each evidence's status, `loaded` flag and matched count. Case-scoped, paged, default 50 rows, max 200 |
 | `get_event` | `session_id`, `record_id`, `include_xml` | One record: normalized fields, `data`, catalog reference, optional `raw_xml` (max 20 000 chars) |
 | `get_logons` | `session_id`, `user?`, `limit` | Without `user`: 4624/4634 pairs with paired/open counts. With `user`: that account's timeline paired by logon id — `closed`, `still_open`, `matched`, `unmatched`; newest first, max 200 |
 | `lookup_event_ids` | `ids` (max 50), `channel` | Catalog entries; unknown ids come back in `unknown_ids` |
@@ -66,10 +66,16 @@ question has one tool.
 | `process_tree` | `session_id` | 4688/4689 tree: nodes with pid, parent pid, process, command line, user, start/end, plus parent→child edges. `available: false` means no 4688 events (process auditing may be off); absent or reused pids become orphans with a reason. Max 500 nodes |
 | `case_correlate` | `case_id`, `keys?`, `window_seconds?`, `session_ids?`, `filters?` | Cross-evidence join on user/ip/computer/logon_id/process/event_id. Links carry both endpoints (`session_id` + `record_id`), the shared value, the gap and `hypothesis: true`; same-evidence pairs are skipped. Max 200 links |
 
-Filters on `search_events` and `search_across_sessions`: `level`, `event_id`
-(accepts a number, a string, or an array), `source`, `computer`, `channel`,
-`user`, `ip`, `notable`, `search` (with `-negation` and `/regex/`), `from`, `to`
-(epoch seconds). `search_events` also takes `sort` (`time`/`level`) and `dir`.
+Filters on `search_events` and `case_events`: `level`, `event_id` (accepts a
+number, a string, or an array), `source`, `computer`, `channel`, `user`, `ip`,
+`notable`, `search` (with `-negation` and `/regex/`), `from`, `to` (epoch
+seconds). Both also take `sort` (`time` default, or `level`) and `dir`
+(`asc` default, or `desc`).
+
+`case_events` and `case_correlate` only read evidence that is loaded in this
+process. An evidence that exists in the manifest but is not loaded is reported
+with `loaded: false`; its rows cannot contribute until the case is opened in the
+workbench.
 
 `case_correlate` accepts the same filter names under `filters`; a record with no
 timestamp never takes part in a join. `keys` accepts `user`, `ip`,
@@ -81,12 +87,11 @@ event count.
 ### Output budgets
 
 Every response is capped so one call cannot flood a context window: 200 rows per
-page, 200 across sessions (50 per session), 500 sessions listed, 2 000 characters
-per message row (a single event detail returns the full message), 20 000
-characters of XML, 200 logon rows, 50 catalog ids, 100
-findings, 40 neighbours, 200 parse issues, 500 process-tree nodes, 200
-correlation links, ~120 timeline buckets, 120 characters per prompt argument.
-`truncated` marks a cut and `total` stays the full count.
+page, 500 sessions listed, 2 000 characters per message row (a single event
+detail returns the full message), 20 000 characters of XML, 200 logon rows, 50
+catalog ids, 100 findings, 40 neighbours, 200 parse issues, 500 process-tree
+nodes, 200 correlation links, ~120 timeline buckets, 120 characters per prompt
+argument. `truncated` marks a cut and `total` stays the full count.
 
 ## Structured output
 
@@ -135,8 +140,8 @@ capped at 120 characters before they are interpolated.
 | `triage_session` | `session_id` | Summary → findings by priority → catalog lookup for every id → neighbours around the most interesting record, quoting record ids |
 | `investigate_user` | `session_id`, `user` | `get_logons` for the account, `find_findings` for the failed-logon burst, `search_events user:…`, and the findings naming that account |
 | `explain_event` | `id`, optional `channel` | Read the catalog entry; if the id is not catalogued, say so and do not invent titles, levels or ATT&CK mappings |
-| `investigate_case` | `case_id` | Manifest → per-evidence summaries and findings → `case_correlate` → `process_tree` → notebook/pins, citing `session_id` + `record_id` and separating observation from inference |
-| `build_report` | `case_id` | Re-verify each finding against its record ids, read the pins as hypotheses, then write summary, timeline, findings with ATT&CK, indicators, gaps and caveats |
+| `investigate_case` | `case_id` | Manifest → per-evidence summaries and findings → merged `case_events` timeline → `case_correlate` → `process_tree` → notebook/pins, citing `session_id` + `record_id` and separating observation from inference |
+| `build_report` | `case_id` | Re-verify each finding against its record ids, read the pins as hypotheses, build the timeline from `case_events`, then write summary, findings with ATT&CK, indicators, gaps and caveats |
 
 ## Findings rules
 

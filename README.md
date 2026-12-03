@@ -199,7 +199,8 @@ is only for a leaked token — it invalidates every connected agent.
 
 An agent gets 11 read-only tools (search, findings, neighbours, logon pairs and
 per-user logons via `get_logons`, timeline and parse health via `get_summary`,
-`process_tree`, cross-evidence `case_correlate`, …), session and case resources,
+merged case timeline via `case_events`, `process_tree`, cross-evidence
+`case_correlate`, …), session and case resources,
 and five guided prompts. Everything taken from the log is sanitised and marked
 `untrusted: true`, so it cannot pose as instructions.
 

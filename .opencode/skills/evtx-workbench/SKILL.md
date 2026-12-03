@@ -78,7 +78,8 @@ Useful tools:
 |---|---|
 | `list_sessions` | evidence ids for the open case |
 | `get_summary` | health, level mix, timeline |
-| `search_events` / `search_across_sessions` | filtered reads |
+| `search_events` | filtered reads inside one session |
+| `case_events` | merged, paged timeline across every evidence of a case |
 | `get_event` | one record, optional raw XML |
 | `find_findings` | bundled rules with record ids |
 | `neighbors` | ±window around a record |

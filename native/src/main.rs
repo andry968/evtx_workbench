@@ -1020,7 +1020,7 @@ async fn case_events(
         if let Some(pos) = merged.iter().position(|&(si, i)| {
             let event = &prepared[si].1.as_ref().unwrap().events[i as usize];
             event.record_id.parse::<u64>().ok() == Some(focus)
-                && focus_session.map_or(true, |sid| prepared[si].0.id == sid)
+                && focus_session.is_none_or(|sid| prepared[si].0.id == sid)
         }) {
             page = pos / per_page + 1;
         }
