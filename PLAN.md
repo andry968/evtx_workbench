@@ -1,11 +1,11 @@
 # PLAN — DR EVTX Workbench
 
-> Versi 3.2 · 2026-12-03 · Menggantikan v3.1. Perubahan dari v3.1: kontradiksi
-> gate cache disatukan; definisi kuota (`ukuran_baru`) dikunci; baseline token
-> pindah ke F2; format cache menambah versi parser dan path per evidence;
-> findings per case mendapat permukaan MCP; clock skew dan cakupan p95
-> dinyatakan; F0 (fondasi pengukuran) ditunda dan perbaikan bug-nya dipindah ke
-> F1.
+> Versi 3.3 · 2026-12-03 · Menggantikan v3.2. Perubahan dari v3.2: F0 tidak
+> ditunda (3 minggu) dan baseline token transkrip diukur di F0; perbaikan kuota
+> dan CSV kembali ke F0. Perubahan dari v3.1: kontradiksi gate cache disatukan;
+> definisi kuota (`ukuran_baru`) dikunci; format cache menambah versi parser dan
+> path per evidence; findings per case mendapat permukaan MCP; clock skew dan
+> cakupan p95 dinyatakan.
 > Log implementasi M0–M5: [`docs/IMPLEMENTATION_LOG.md`](docs/IMPLEMENTATION_LOG.md).
 
 ## 1. Arah
@@ -112,72 +112,66 @@ panjang).
 Serial, satu developer. Tiap fase bisa dirilis sendiri. Docs yang diubah sebuah
 fase (API, MCP, CASE_FORMAT, QUERY) diperbarui di fase itu.
 
-> **Status F0 (2026-12-03): ditunda.** Pekerjaan pengukuran — generator fixture,
-> korpus ground-truth, spike cache, bench 3 ukuran — belum dijalankan; perbaikan
-> bug-nya dipindah ke F1. Konsekuensi: gate skala 1 GB (F1), gate multi-host
-> (F3), dan gate recall/precision (F4) berstatus **tertunda** sampai F0
-> dijalankan. Fase-fase itu tetap boleh dikerjakan, tetapi tidak boleh diklaim
-> lulus gate tersebut.
+> **Urutan:** F0 dikerjakan lebih dulu karena generator, korpus, dan baseline
+> token adalah dasar gate F1/F2/F3/F4. Tidak ada fase yang boleh mengklaim gate
+> skala/korpus sebelum item F0 terkait selesai.
 
-### F0 — Fondasi pengukuran (DITUNDA; 3 minggu bila dijalankan)
+### F0 — Fondasi pengukuran (3 minggu)
 
-1. **Generator fixture 100 MB / 500 MB / 1 GB** (di luar repo). Tidak ada writer
+1. **Perbaiki kuota:** hitung isi direktori case secara rekursif; cek
+   `used + ukuran_baru` saat add evidence, tulis cache, dan tulis export; test
+   untuk add evidence dan export (jalur cache diuji di F1 bila cache dibuat).
+   Definisi `ukuran_baru`: pertumbuhan manifest untuk add evidence (file `.evtx`
+   tidak disalin), ukuran file aktual untuk cache/export.
+2. **Generator fixture 100 MB / 500 MB / 1 GB** (di luar repo). Tidak ada writer
    EVTX di dependensi; pendekatan: duplikasi chunk 64 KB dari file asli +
    patch header file, nomor/ID record, timestamp, dan checksum chunk,
    divalidasi dengan parser evtx. Cadangan: korpus publik besar atau VM Windows
    (`wevtutil`). Hasilkan juga 1 file besar ber-4688.
-2. **Korpus ber-ground-truth** (`docs/CORPUS.md`): (a) ≤30 file
+3. **Korpus ber-ground-truth** (`docs/CORPUS.md`): (a) ≤30 file
    EVTX-ATTACK-SAMPLES dengan label rule per file, plus sumber, lisensi, dan
    atribusi; (b) set multi-host sintetis ≥3 host dengan user/IP/logon/process
    yang saling terkait dan rantai yang diharapkan; (c) set negatif (akun sibuk,
    `svchost` massal, PID reuse, jam miring).
-3. **Bench:** perluas pola `tests/filter_bench.rs` (parse dingin/panas, filter
+4. **Bench:** perluas pola `tests/filter_bench.rs` (parse dingin/panas, filter
    per kelas, sort, export, korelasi) + `scripts/bench.sh` →
-   `docs/BENCHMARKS.md`. Ukur RSS/PSS per event dan token definisi
-   (`tools/list` + prompts). Baseline token transkrip **tidak** diukur di sini;
-   itu milik F2.
-4. **Spike cache (3 hari, satu fixture, format D2 final).**
+   `docs/BENCHMARKS.md`. Ukur RSS/PSS per event, token definisi (`tools/list` +
+   prompts), dan **baseline transkrip 8 skenario** yang dijalankan dengan
+   tool/prompt yang ada sekarang (tanpa LLM, tanpa jaringan); skrip skenario +
+   angka token dicatat. Skrip yang sama dipakai ulang oleh golden transcript F2.
+5. **Spike cache (3 hari, satu fixture, format D2 final).**
    Kriteria lanjut (satu aturan, dipakai juga di gate F1):
    `PSS/event ≥30% lebih rendah dari baseline` **dan**
    `warm ≤ min(10 s, 0,25 × cold paralel)` **dan** `cold / warm ≥ 2`.
    Bila gagal: cache payload dibatalkan; F1 hanya parse paralel + pemangkasan
    memori (hapus duplikasi `*_hay`, interning) + budget.
+6. **Perbaikan kecil:** netralisasi formula CSV (sel diawali `=` `+` `-` `@`,
+   tab, CR diberi prefiks `'`; hanya CSV), koreksi `ARCHITECTURE.md`,
+   `scripts/check.sh` (`fmt`, `clippy -D warnings`, `test --offline`).
 
 **Gate:** BENCHMARKS terisi untuk 3 ukuran dan reproduksi dalam 10%; korpus
-terdaftar dan dapat dimuat; keputusan spike tercatat (lanjut/batal) dengan
-angkanya.
+terdaftar dan dapat dimuat; baseline token definisi + transkrip 8 skenario
+tercatat dan dapat dijalankan ulang; keputusan spike tercatat (lanjut/batal)
+dengan angkanya; kuota diuji pada jalur add evidence dan export; test formula
+injection hijau.
 
 ### F1 — Skala (4 minggu)
 
-0. **Prasyarat (dari F0, wajib sebelum item lain):**
-   - **Kuota rekursif:** `EVTXWB_TOTAL_BYTES` menghitung isi direktori case
-     secara rekursif — `case.json`, `.cache/`, `exports/`. Menambah evidence
-     **tidak** menambah kuota sebesar ukuran file `.evtx` (path-only); yang
-     dicek adalah pertumbuhan manifest. Cache dan export dicek sebesar ukuran
-     file aktual saat ditulis. Working set evidence tidak dibatasi env ini;
-     batas terpisah `EVTXWB_WORKING_BYTES` ditunda ke F6.
-   - Netralisasi formula CSV (sel diawali `=` `+` `-` `@`, tab, CR diberi
-     prefiks `'`; hanya CSV).
-   - `scripts/check.sh` (`fmt`, `clippy -D warnings`, `test --offline`) dan
-     koreksi `ARCHITECTURE.md`.
 1. Parse paralel per chunk, merge terurut; cancel (`AtomicBool`) dengan tombol
    di UI dan endpoint API; progress per chunk tetap; export streaming per batch.
-2. **Cache tidak dikerjakan di F1 selama F0 ditunda.** Cache hanya dibuka bila
-   spike F0 lolos (D2/D3); tanpa spike, tidak ada cache payload.
+2. *(Hanya bila spike F0 lolos)* Cache D2 + accessor payload D3, tanpa resume
+   parsial.
 3. Budget RAM + eviksi sesi (D3); batas waktu regex: `size_limit`, deadline
    dicek tiap 1024 event (default 2 s), error jelas.
 4. Tabel UI tetap paginasi.
 
-**Gate sementara (fixture 195k yang ada):** tidak ada regresi >10% dari baseline
-§2; cold ≤10 s; cancel berhenti ≤2 s; kuota diuji pada 3 jalur; test formula
-injection hijau.
-
-**Gate skala 1 GB (tertunda sampai F0):** cold ≤60 s dan ≥2× lebih cepat dari
-baseline; query p95 terindeks ≤80 ms, free text ≤150 ms, regex ≤200 ms. Bila
-cache dibuat: warm memenuhi aturan spike di atas, first page (warm) ≤2 s,
-PSS/event sesuai kriteria spike, test cache rusak/terpotong/bit-flip tidak
-menggagalkan open dan tidak pernah menyajikan payload tak tervalidasi. Bila
-tidak: PSS/event ≥20% di bawah baseline lewat pemangkasan.
+**Gate (1 GB / ≈1M event):** cold ≤60 s dan ≥2× lebih cepat dari baseline;
+tidak ada regresi >10% dari baseline §2 pada fixture 195k; query p95 terindeks
+≤80 ms, free text ≤150 ms, regex ≤200 ms; cancel berhenti ≤2 s. Bila cache
+dibuat: warm memenuhi aturan spike di atas, first page (warm) ≤2 s, PSS/event
+sesuai kriteria spike, test cache rusak/terpotong/bit-flip tidak menggagalkan
+open dan tidak pernah menyajikan payload tak tervalidasi. Bila tidak: PSS/event
+≥20% di bawah baseline lewat pemangkasan.
 
 ### F2 — MCP v2 (3 minggu)
 
@@ -197,15 +191,15 @@ tidak: PSS/event ≥20% di bawah baseline lewat pemangkasan.
   `annotate_record`, `pin_link` dengan `idempotency_key`, audit, rate limit,
   tanpa delete.
 - **Eval:** golden transcript deterministik (`native/tests/mcp_golden.rs`),
-  8 skenario skrip, tanpa LLM dan tanpa jaringan. Normalisasi sebelum
-  dibandingkan: buang `elapsed_ms`, timestamp, path absolut, dan urutan map
-  yang tidak deterministik.
+  8 skenario skrip yang sama dengan baseline F0, tanpa LLM dan tanpa jaringan.
+  Normalisasi sebelum dibandingkan: buang `elapsed_ms`, timestamp, path absolut,
+  dan urutan map yang tidak deterministik.
 
-**Gate:** baseline token diukur **di awal F2** dari tool/prompt yang ada
-(8 skenario), bukan dari F0. Token definisi (`tools/list` + prompts) naik ≤30%;
-token transkrip golden `triage` turun ≥50% dari baseline awal F2. p95 per tool:
-session-scoped 1M ≤250 ms; case-scoped 8×1M ≤1 s (khusus `case_events` dan
-`get_summary` mode case). 8/8 golden hijau; semua write tercatat di audit.
+**Gate:** token definisi (`tools/list` + prompts) naik ≤30% dari baseline F0;
+token transkrip golden `triage` turun ≥50% dari baseline F0 (8 skenario yang
+sama). p95 per tool: session-scoped 1M ≤250 ms; case-scoped 8×1M ≤1 s (khusus
+`case_events` dan `get_summary` mode case). 8/8 golden hijau; semua write
+tercatat di audit.
 
 ### F3 — Korelasi (3 minggu)
 
@@ -317,16 +311,15 @@ terbentuk.
 
 | Fase | Minggu | Kumulatif |
 |---|---|---|
-| F0 | ditunda | — |
-| F1 | 4 | 4 |
-| F2 | 3 | 7 |
-| F3 | 3 | 10 |
-| F4 | 3 | 13 |
-| F5 | 3 | 16 |
-| F6 | 3 | 19 |
+| F0 | 3 | 3 |
+| F1 | 4 | 7 |
+| F2 | 3 | 10 |
+| F3 | 3 | 13 |
+| F4 | 3 | 16 |
+| F5 | 3 | 19 |
+| F6 | 3 | 22 |
 
-19 minggu aktif untuk satu developer; dengan buffer ±25% ≈ 24 minggu. Bila F0
-dijalankan kemudian (3 minggu), total menjadi 22 minggu aktif ≈ 27–28 minggu.
+22 minggu aktif untuk satu developer; dengan buffer ±25% ≈ 27–28 minggu.
 Tidak ada fase yang di-double-book. Bila molor, potong berurutan: UX F5 → audit
 chain detail F6 → `entity_profile`. Ketergantungan: F3 butuh F1 dan korpus F0;
 F4 butuh F3 (offset, `group_by` entitas); F5 butuh F3 dan F4; F2 boleh ditukar
@@ -340,7 +333,6 @@ dengan F1 (hanya gate p95 yang bergantung ke F1).
 
 | Item | Syarat dibuka |
 |---|---|
-| **F0 — fondasi pengukuran** (generator 1 GB, korpus ground-truth, spike cache, bench 3 ukuran) | Sebelum gate 1 GB/multi-host/recall diklaim; minimal generator 1 GB sebelum F1 dianggap lulus skala |
 | `EVTXWB_WORKING_BYTES` | Ada kebutuhan nyata membatasi working set evidence |
 | Import Sigma | Setelah F4: daftar ≤50 rule + versi, kepatuhan lisensi DRL, dikompilasi ke format rule yang sama |
 | macOS | Ada pengguna; Windows matang dulu |
@@ -358,8 +350,8 @@ dengan F1 (hanya gate p95 yang bergantung ke F1).
 | Risiko | Mitigasi |
 |---|---|
 | Cache tidak sepadan | Spike F0 dengan kriteria batal; fallback tanpa cache |
-| Fixture besar/ground truth tidak jadi | Dikerjakan di F0 sebelum fase yang memakainya |
-| F0 ditunda → gate skala/korpus tidak terukur | Gate ditandai tertunda; jangan klaim lulus; jalankan generator 1 GB sebelum rilis skala |
+| Fixture besar/ground truth tidak jadi | Dikerjakan di F0 sebelum fase yang memakainya; cadangan korpus publik/VM Windows |
+| F0 molor menahan semua fase | F0 3 minggu + buffer; gate per item; generator 1 GB wajib sebelum F1 |
 | Korelasi dianggap bukti / edge palsu | `hypothesis`, provenance, filter sentinel, set negatif |
 | False positive rule | Set negatif, suppression berbatas waktu, precision terlapor |
 | Kuota salah hitung | Rekursif + cek per jalur tulis (F1 prasyarat) |
