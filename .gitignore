@@ -1,20 +1,22 @@
 # Rust build output
 native/target/
-# GitHub metadata (kept locally, not published)
+
+# GitHub metadata
 .github/
+
 # Environment and secrets
 .env
 .env.*
 !.env.example
-.opencode/*
-!.opencode/skills/
-!.opencode/skills/**
+
+# Local data and notes
 .freebuff/
+.opencode/
 note.txt
 PLAN.md
+
 # Python leftovers
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-
