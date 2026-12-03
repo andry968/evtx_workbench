@@ -825,3 +825,51 @@ Live smoke (release binary, port 5197, HOME/XDG terisolasi):
    (`.gitignore`), jadi keputusan commit PLAN ada di user.
 2. Push ke `origin` dan buat tag rilis workbench (mis. `v0.1.1-workbench`).
 3. Jalankan CI di GitHub; artifact linux-x64 akan diunggah.
+
+---
+
+## 21. F0 — fondasi pengukuran (2026-12-03)
+
+F0 dikerjakan lebih dulu karena generator, korpus, dan baseline token adalah
+dasar gate F1/F2/F3/F4 (PLAN v3.3 §4).
+
+**Perubahan kode**
+
+- `case.rs`: `dir_bytes` rekursif (manifest + `exports/` + `.cache/`), cek
+  `used + ukuran_baru` saat `add_evidence` (pertumbuhan manifest) dan
+  `write_export` (ukuran file). Tidak ada eviction.
+- `export.rs`: netralisasi formula CSV (`= + - @ TAB CR` → prefiks `'`) hanya
+  pada CSV; JSONL tidak diubah. Test positif/negatif ditambahkan.
+- `native/src/bin/fixture_gen.rs`: generator EVTX besar yang memverifikasi
+  dirinya sendiri. Satu chunk disalin utuh (offset BinXML tetap valid), id dan
+  `TimeCreated` per record ditulis ulang (header record saja **tidak** mengubah
+  XML), kedua CRC32 dihitung ulang. Opsi offset waktu dan patch nama komputer
+  (UTF-16, panjang sama) untuk set multi-host.
+- `native/src/bin/bench.rs`: parse, first page, filter per kelas, sort, export,
+  korelasi, RSS/PSS per event, mode `--inspect` dan `--findings`.
+- `native/src/bin/cache_spike.rs`: prototipe format D2 (`index-v1.bin`) dengan
+  header SHA-256/parser/settings, CRC32 per blok, payload mmap, fallback saat
+  rusak. Belum terhubung ke server.
+- `scripts/check.sh`, `scripts/bench.sh`, `scripts/corpus.sh`,
+  `scripts/mcp_baseline.py`. `docs/ARCHITECTURE.md` dikoreksi (findings sudah
+  tampil di UI) dan bagian kuota diperbarui.
+- Dependensi baru (D4): `crc32fast = "1"` dan `memmap2 = "0.9"`, keduanya hanya
+  dipakai prototipe cache; `tools/list` tidak berubah.
+
+**Hasil**
+
+- Fixture: 100 MB/161 499 event, 500 MB/807 899, 1 GB/1 615 899, 1 GB ber-4688
+  223 986; semuanya 0 parse error.
+- Baseline 1 GB (page cache hangat): parse 34,6 s, PSS 1 594 B/event, free text
+  103 ms, regex 315 ms (sudah di atas target gate F1 200 ms — target, bukan
+  klaim). Run pertama 45,2 s masih page-cache-cold; run berulang 100 MB/500 MB
+  stabil dalam 8–9%.
+- Cache spike: PSS 674 vs 1 593 B/event (−57,7%), warm 9,68 s vs cold 40,8 s
+  (4,22×), cache rusak → `columns CRC mismatch` dan fallback. **Keputusan:
+  lanjut** dengan cache + accessor D3 di F1; margin warm hanya 0,32 s.
+- Token: definisi 10 693 (target F2 ≤13 901), transkrip 8 skenario 31 631,
+  `triage` 3 858 (target F2 ≤1 929).
+- Korpus: 16 sample GPL-3.0 (14/16 rule punya sampel positif), 3 host sintetis
+  (+60/+120 s), 3 file negatif; rincian dan celah ada di `docs/CORPUS.md`.
+- Verifikasi: `scripts/check.sh` (fmt, clippy `-D warnings`, seluruh test) dan
+  `docs/BENCHMARKS.md`/`docs/GATES.md` terisi.

@@ -51,7 +51,10 @@ bytes the hash was taken from.
 Quotas are hard limits with no eviction: `EVTXWB_MAX_CASES` (20),
 `EVTXWB_MAX_EVIDENCE` (8), `EVTXWB_MAX_FILE` (2 GB) and `EVTXWB_TOTAL_BYTES`
 (20 GB). A request that would exceed one is refused with the limit and the env
-var in the message.
+var in the message. Case storage is measured recursively — manifest, `exports/`
+and `.cache/<evidence>/` all count — and `used + new bytes` is checked when
+adding evidence (the manifest's growth, never the `.evtx` itself), writing an
+export (the file's size) and writing a cache entry.
 
 ## Parsing
 
@@ -153,8 +156,12 @@ evtx_workbench/
 │   │   ├── logon.rs         # 4624/4634 pairing
 │   │   ├── csvout.rs        # CSV export
 │   │   └── config.rs        # persisted MCP settings, token, evidence roots
+│   ├── bin/
+│   │   ├── bench.rs         # file-level parse/query/memory benchmark
+│   │   └── fixture_gen.rs   # self-verifying large-EVTX generator
 │   └── tests/               # integration tests, 3 small .evtx fixtures,
 │                            # an ignored filter benchmark
+├── scripts/                 # check.sh (fmt, clippy, test), bench.sh
 ├── docs/                    # MCP.md, QUERY.md, API.md, ARCHITECTURE.md, CASE_FORMAT.md
 ├── index.html               # UI markup
 ├── src/
@@ -204,7 +211,7 @@ parsed fields. Raw XML is still not kept.
   not portable to another machine (bundle export is a later decision).
 - **No MCP progress notifications** — rmcp 3.12 does not pass the request context
   to tool handlers.
-- **Dark theme only**, and the findings rules are not yet surfaced in the UI.
+- **Dark theme only.**
 
 ## Tests
 

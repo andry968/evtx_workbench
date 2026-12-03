@@ -9,6 +9,9 @@ native/target/
 .env.*
 !.env.example
 
+# Local corpus and generated fixtures (regenerate with scripts/corpus.sh)
+.corpus/
+
 # Local data and notes
 .freebuff/
 .opencode/

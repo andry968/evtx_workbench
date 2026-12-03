@@ -80,7 +80,20 @@ pub fn parse_delimiter(value: &str) -> Option<char> {
     }
 }
 
+/// Excel and LibreOffice evaluate a cell that starts with one of these as a
+/// formula. Log text is attacker-controlled, so a value like `=HYPERLINK(...)`
+/// must reach the CSV as text, not as a live formula. The apostrophe is the
+/// spreadsheet convention for "literal text" and is kept by Excel.
+fn starts_a_formula(value: &str) -> bool {
+    matches!(
+        value.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+    )
+}
+
 fn field(out: &mut String, value: &str, delimiter: char) {
+    let guarded = starts_a_formula(value).then(|| format!("'{value}"));
+    let value = guarded.as_deref().unwrap_or(value);
     let needs_quotes = value.contains(delimiter)
         || value.contains('"')
         || value.contains('\n')
@@ -357,6 +370,42 @@ mod tests {
         assert!(line.contains(";DC01;4625;"));
         // A comma no longer forces quotes, but a quote still does.
         assert!(line.contains("\"An account failed to log on, \"\"quoted\"\"\""));
+    }
+
+    #[test]
+    fn csv_neutralises_cells_a_spreadsheet_would_evaluate() {
+        let mut ev = event();
+        ev.message = "=HYPERLINK(\"http://evil.example\")".to_string();
+        ev.data = Box::new([
+            (Arc::from("TargetUserName"), "@alice".to_string()),
+            (Arc::from("CommandLine"), "+cmd /c calc".to_string()),
+            (Arc::from("IpAddress"), "-1".to_string()),
+        ]);
+        let row = ExportRow {
+            session_id: "s1",
+            label: "DC01",
+            event: &ev,
+            annotation: None,
+        };
+        let out = render_csv(&[row], Options::default());
+        let line = out.lines().nth(1).unwrap();
+        assert!(line.contains("\"'=HYPERLINK"));
+        assert!(line.contains("'@alice"));
+        assert!(line.contains("'+cmd /c calc"));
+        assert!(line.contains("'-1"));
+
+        // Only CSV is neutralised: JSONL is data, not a spreadsheet cell.
+        let jsonl = render_jsonl(
+            &[ExportRow {
+                session_id: "s1",
+                label: "DC01",
+                event: &ev,
+                annotation: None,
+            }],
+            Options::default(),
+        );
+        assert!(jsonl.contains("=HYPERLINK(\\\"http://evil.example\\\")"));
+        assert!(!jsonl.contains("'=HYPERLINK"));
     }
 
     #[test]

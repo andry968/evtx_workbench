@@ -626,6 +626,21 @@ impl CaseStore {
                 "export filename must be a plain file name".to_string(),
             ));
         }
+        // `ukuran_baru` for an export is the file's actual size. Checked before
+        // the directory or temp file is created, so a refused export leaves no
+        // trace behind.
+        let used = self.dir_bytes()?;
+        let new_size = body.len() as u64;
+        if used.saturating_add(new_size) > self.quotas.total_bytes {
+            return Err(CaseError::Quota {
+                limit: "total_bytes",
+                detail: format!(
+                    "{used} bytes of case storage used plus a {new_size} byte export exceeds \
+                     the {} byte limit (EVTXWB_TOTAL_BYTES)",
+                    self.quotas.total_bytes
+                ),
+            });
+        }
         let dir = self.case_dir(id)?.join("exports");
         fs::create_dir_all(&dir)?;
         set_mode(&dir, 0o700)?;
@@ -731,11 +746,17 @@ impl CaseStore {
     }
 
     fn save_locked(&self, manifest: &CaseManifest) -> Result<(), CaseError> {
+        let body = serde_json::to_vec_pretty(manifest).map_err(|e| CaseError::Io(e.to_string()))?;
+        self.save_body_locked(manifest, &body)
+    }
+
+    /// Writes an already-serialised manifest. `add_evidence` needs the exact
+    /// bytes to measure the quota before anything reaches disk.
+    fn save_body_locked(&self, manifest: &CaseManifest, body: &[u8]) -> Result<(), CaseError> {
         let dir = self.case_dir(&manifest.case_id)?;
         fs::create_dir_all(&dir)?;
         set_mode(&dir, 0o700)?;
-        let body = serde_json::to_vec_pretty(manifest).map_err(|e| CaseError::Io(e.to_string()))?;
-        write_atomic(&dir.join(MANIFEST), &body)?;
+        write_atomic(&dir.join(MANIFEST), body)?;
         Ok(())
     }
 
@@ -780,7 +801,25 @@ impl CaseStore {
         }
         manifest.evidence.push(ev);
         manifest.touch();
-        self.save_locked(&manifest)?;
+        // `ukuran_baru` for an evidence reference is the manifest's growth:
+        // the `.evtx` file itself is never copied into the case.
+        let body =
+            serde_json::to_vec_pretty(&manifest).map_err(|e| CaseError::Io(e.to_string()))?;
+        let manifest_path = self.case_dir(id)?.join(MANIFEST);
+        let old_size = fs::metadata(&manifest_path).map(|m| m.len()).unwrap_or(0);
+        let growth = (body.len() as u64).saturating_sub(old_size);
+        let used = self.dir_bytes()?;
+        if used.saturating_add(growth) > self.quotas.total_bytes {
+            return Err(CaseError::Quota {
+                limit: "total_bytes",
+                detail: format!(
+                    "{used} bytes of case storage used plus {growth} bytes of manifest growth \
+                     exceeds the {} byte limit (EVTXWB_TOTAL_BYTES)",
+                    self.quotas.total_bytes
+                ),
+            });
+        }
+        self.save_body_locked(&manifest, &body)?;
         Ok(manifest)
     }
 
@@ -1044,7 +1083,9 @@ impl CaseStore {
         Ok(count)
     }
 
-    /// Bytes used by the case storage itself (manifests), not by the evidence.
+    /// Bytes used by the case storage itself (manifests, exports, caches), not
+    /// by the evidence. Recursive: `exports/` and `.cache/<evidence>/` are part
+    /// of the case's footprint and used to be missed by a one-level walk.
     fn dir_bytes(&self) -> Result<u64, CaseError> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
@@ -1053,20 +1094,7 @@ impl CaseStore {
         };
         let mut total = 0u64;
         for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            if let Ok(files) = fs::read_dir(&path) {
-                for file in files.flatten() {
-                    if let Ok(meta) = file.metadata() {
-                        if meta.is_file() {
-                            total = total.saturating_add(meta.len());
-                        }
-                    }
-                }
-            }
+            total = total.saturating_add(tree_bytes(&entry?.path()));
         }
         Ok(total)
     }
@@ -1106,6 +1134,31 @@ fn worst_parse_status(manifest: &CaseManifest) -> String {
         return "empty".to_string();
     }
     "ready".to_string()
+}
+
+/// Sums regular files below `path`. Symlinks are not followed: a link inside a
+/// case directory must not make the quota walk another tree.
+fn tree_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        total = total.saturating_add(tree_bytes(&entry.path()));
+    }
+    total
 }
 
 fn write_atomic(path: &Path, body: &[u8]) -> io::Result<()> {
@@ -1562,6 +1615,85 @@ mod tests {
             .unwrap();
         let listed = store.list().unwrap();
         assert_eq!(listed[0].parse_status, "tampered");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_storage_walk_is_recursive() {
+        let (store, dir) = temp_store("walk");
+        let manifest = store.create("walk").unwrap();
+        store
+            .write_export(&manifest.case_id, "one.csv", b"hello")
+            .unwrap();
+        let nested = dir
+            .join(&manifest.case_id)
+            .join(".cache")
+            .join("evidence-1");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("index-v1.bin"), vec![7u8; 4096]).unwrap();
+
+        let manifest_bytes = fs::metadata(dir.join(&manifest.case_id).join(MANIFEST))
+            .unwrap()
+            .len();
+        assert_eq!(
+            store.dir_bytes().unwrap(),
+            manifest_bytes + 5 + 4096,
+            "exports and nested cache files must count"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn adding_evidence_past_the_total_quota_is_refused_and_changes_nothing() {
+        let (store, dir) = temp_store("addquota");
+        let manifest = store.create("quota").unwrap();
+        let used = store.dir_bytes().unwrap();
+        let tight = CaseStore::new(
+            dir.clone(),
+            Quotas {
+                total_bytes: used + 1,
+                ..Quotas::default()
+            },
+        );
+
+        let err = tight
+            .add_evidence(&manifest.case_id, evidence("/tmp/big.evtx"))
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert!(err.message().contains("total_bytes"));
+        assert!(err.message().contains("EVTXWB_TOTAL_BYTES"));
+        assert!(store.load(&manifest.case_id).unwrap().evidence.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_export_past_the_total_quota_is_refused_before_writing() {
+        let (store, dir) = temp_store("exportquota");
+        let manifest = store.create("quota").unwrap();
+        let used = store.dir_bytes().unwrap();
+        let tight = CaseStore::new(
+            dir.clone(),
+            Quotas {
+                total_bytes: used + 16,
+                ..Quotas::default()
+            },
+        );
+
+        let err = tight
+            .write_export(&manifest.case_id, "big.csv", &[b'x'; 1024])
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Conflict);
+        assert!(err.message().contains("total_bytes"));
+        assert!(!dir
+            .join(&manifest.case_id)
+            .join("exports")
+            .join("big.csv")
+            .exists());
+
+        // A small export still fits.
+        tight
+            .write_export(&manifest.case_id, "small.csv", b"ok")
+            .unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 }
