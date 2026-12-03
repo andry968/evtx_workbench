@@ -13,7 +13,6 @@ native/target/
 .freebuff/
 .opencode/
 note.txt
-PLAN.md
 
 # Python leftovers
 __pycache__/
