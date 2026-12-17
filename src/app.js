@@ -3801,6 +3801,12 @@ async function unpin(index) {
 
 // ---- Process tree --------------------------------------------------------
 
+async function fetchTree(sid) {
+  const response = await fetch(`/process_tree/${sid}`, { cache: "no-store" });
+  const tree = await response.json().catch(() => ({}));
+  return { ok: response.ok, tree };
+}
+
 async function loadTree() {
   if (!state.sessionId) return;
   const status = document.getElementById("tree-status");
@@ -3808,29 +3814,51 @@ async function loadTree() {
   const scope = document.getElementById("tree-scope");
   scope.textContent = labelOf(state.sessionId);
   status.textContent = "Building…";
-  let response;
+  // The tree is per-evidence, but process-creation events usually live in
+  // only one file (Security 4688, or Sysmon 1). If the active evidence has
+  // none, route to the first evidence in the case that does instead of
+  // showing an empty tree for the wrong file. The active tab is left alone;
+  // only this view's scope changes, and the scope label says so.
+  const candidates = [
+    state.sessionId,
+    ...state.evidence.map((e) => e.id).filter((id) => id !== state.sessionId),
+  ];
+  let tree = null;
+  let treeSid = state.sessionId;
+  let fallbackNote = "";
   try {
-    response = await fetch(`/process_tree/${state.sessionId}`, {
-      cache: "no-store",
-    });
+    for (const sid of candidates) {
+      const { ok, tree: candidate } = await fetchTree(sid);
+      if (ok && candidate.available) {
+        tree = candidate;
+        treeSid = sid;
+        break;
+      }
+      if (!fallbackNote) {
+        fallbackNote = ok
+          ? candidate.note || ""
+          : candidate.error || "Evidence not parsed yet";
+      }
+    }
   } catch (e) {
     status.textContent = "Server unreachable";
     return;
   }
-  const tree = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    status.textContent = tree.error || "Evidence not parsed yet";
-    list.innerHTML = "";
-    return;
-  }
   list.innerHTML = "";
-  if (!tree.available) {
+  if (!tree) {
     status.textContent = "Unavailable";
-    list.innerHTML = `<div class="view-note">${escHtml(tree.note)}</div>`;
+    list.innerHTML = `<div class="view-note">${escHtml(fallbackNote)}</div>`;
     return;
   }
+  scope.textContent = labelOf(treeSid);
+  const routed =
+    treeSid !== state.sessionId
+      ? `Showing ${labelOf(treeSid)} — the active evidence has no process-creation events. `
+      : "";
   status.textContent =
-    tree.note + (tree.truncated ? " Showing the first 500 nodes." : "");
+    routed +
+    tree.note +
+    (tree.truncated ? " Showing the first 500 nodes." : "");
 
   const byId = new Map((tree.nodes || []).map((node) => [node.id, node]));
   const children = new Map((tree.nodes || []).map((node) => [node.id, []]));
@@ -3849,7 +3877,7 @@ async function loadTree() {
     row.style.paddingLeft = 8 + depth * 18 + "px";
     const end = node.end_ts ? " → " + fmtTs(node.end_ts) : "";
     row.innerHTML = `<span class="tree-name">${escHtml(node.process || "(unknown)")} · PID ${escHtml(node.pid)}</span><span class="tree-meta">${escHtml(node.user)} · ${escHtml(fmtTs(node.start_ts))}${escHtml(end)}</span>${node.command_line ? `<span class="tree-cmd">${escHtml(node.command_line)}</span>` : ""}${node.parent_status === "orphan" ? `<span class="tree-note">${escHtml(node.parent_note)}</span>` : ""}`;
-    row.onclick = () => jumpToRecord(state.sessionId, node.record_id);
+    row.onclick = () => jumpToRecord(treeSid, node.record_id);
     list.appendChild(row);
     (children.get(id) || []).forEach((child) => render(child, depth + 1));
   };
