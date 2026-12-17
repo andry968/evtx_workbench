@@ -1,8 +1,10 @@
 # Rust build output
 native/target/
 
-# GitHub metadata
-.github/
+# GitHub metadata (except the Pages workflow)
+.github/*
+!.github/workflows/
+!.github/workflows/pages.yml
 
 # Environment and secrets
 .env
