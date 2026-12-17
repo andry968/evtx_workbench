@@ -6,9 +6,9 @@
     <meta name="color-scheme" content="dark" />
     <meta
       name="description"
-      content="DR EVTX Workbench — read Windows Event Logs on Linux, in your browser. Case-based .evtx analysis with findings, a process tree, and read-only MCP access for local agents."
+      content="DR EVTX Workbench — read Windows Event Logs with Rust, in your browser. Case-based .evtx analysis with findings, a process tree, and read-only MCP access for local agents."
     />
-    <title>DR EVTX Workbench — Windows Event Logs, read on Linux</title>
+    <title>DR EVTX Workbench — Windows Event Logs, read with Rust</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237FA7A0' stroke-width='1.8' stroke-linecap='round'%3E%3Crect x='3.5' y='3.5' width='7' height='7' rx='2.4'/%3E%3Crect x='13.5' y='3.5' width='7' height='7' rx='2.4'/%3E%3Crect x='13.5' y='13.5' width='7' height='7' rx='2.4'/%3E%3Crect x='3.5' y='13.5' width='7' height='7' rx='2.4'/%3E%3C/svg%3E"
@@ -40,6 +40,15 @@
 
       html {
         scroll-behavior: smooth;
+      }
+      html, body {
+        overflow-x: clip;
+      }
+      img, pre {
+        max-width: 100%;
+      }
+      .split > *, .grid > *, .steps > *, .stats > *, .docs-list > * {
+        min-width: 0;
       }
 
       body {
@@ -144,7 +153,7 @@
       h1 {
         font-family: var(--serif);
         font-weight: 500;
-        font-size: clamp(42px, 6.4vw, 72px);
+        font-size: clamp(37px, 6.4vw, 72px);
         line-height: 1.12;
         letter-spacing: -0.01em;
         max-width: 820px;
@@ -422,6 +431,7 @@
       }
       .split li {
         display: flex;
+        align-items: flex-start;
         gap: 13px;
         color: var(--text-soft);
         font-size: 16.5px;
@@ -563,11 +573,35 @@
       }
       @media (max-width: 600px) {
         .grid, .steps, .docs-list { grid-template-columns: 1fr; }
-        .hero { padding-top: 64px; }
-        .screenshot { border-radius: 26px; }
+        .wrap { padding: 0 16px; }
+        nav { top: 10px; margin-top: 10px; }
+        .nav-inner { padding: 8px 8px 8px 16px; gap: 8px; }
+        .brand { font-size: 16.5px; gap: 8px; }
+        .brand svg { width: 20px; height: 20px; }
+        .nav-links a.nav-cta { padding: 8px 16px; font-size: 14.5px; }
+        .hero { padding: 56px 0 48px; }
+        .eyebrow { font-size: 11.5px; letter-spacing: 0.1em; padding: 7px 14px; }
+        .hero-actions { gap: 10px; }
+        .btn { padding: 13px 24px; font-size: 15.5px; }
+        .chip { font-size: 13px; padding: 6px 12px; }
+        .screenshot { border-radius: 26px; aspect-ratio: 4 / 3; }
         .screenshot-placeholder { inset: 12px; border-radius: 20px; padding: 20px; }
-        .honest { padding: 34px 26px; }
+        .screenshot-placeholder .path { font-size: 11.5px; overflow-wrap: anywhere; }
+        .stats { gap: 12px; margin-top: 40px; }
+        .stat { padding: 22px 16px; border-radius: 24px; }
+        .stat .num { font-size: 32px; }
         section { padding-top: 64px; }
+        .card, .step { padding: 28px 24px; border-radius: 24px; }
+        .card code, .steps code, .split code {
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        .split { gap: 28px; }
+        .code-card { padding: 18px; border-radius: 24px; }
+        pre { padding: 18px; font-size: 13px; border-radius: 16px; }
+        .doc-link { padding: 22px 24px; }
+        .honest { padding: 34px 26px; border-radius: 26px; margin-top: 64px; }
+        footer { padding: 56px 0 40px; font-size: 14px; }
       }
     </style>
   </head>
@@ -595,8 +629,8 @@
       </nav>
 
       <header class="hero">
-        <span class="eyebrow">Windows Event Logs · on Linux</span>
-        <h1>Read Windows Event Logs on Linux, <em>in your browser.</em></h1>
+        <span class="eyebrow">FAST · LIGHTWEIGHT · MCP-READY</span>
+        <h1>Read Windows Event Logs with Rust, <em>in your browser.</em></h1>
         <p class="hero-sub">
           No Windows, no Wine, no Python, no desktop app — one Rust binary
           serves the API and a small static UI. Open a <strong>.evtx</strong>
@@ -612,7 +646,7 @@
           <span class="chip"><strong>Axum</strong> 0.8</span>
           <span class="chip"><strong>Linux</strong> · local-first</span>
           <span class="chip"><strong>MIT</strong> license</span>
-          <span class="chip">Status <strong>M5</strong></span>
+          <span class="chip"><strong>RMCP</strong> 3.12</span>
         </div>
 
         <figure class="screenshot">
@@ -781,7 +815,7 @@
             <ul>
               <li>11 read-only tools: search, findings, neighbours, logon pairs, timeline, process tree, cross-evidence correlation</li>
               <li>Session and case resources, plus five guided prompts</li>
-              <li>Everything taken from the log is sanitised and marked <code>untrusted: true</code>, so it cannot pose as instructions</li>
+              <li><span>Everything taken from the log is sanitised and marked <code>untrusted: true</code>, so it cannot pose as instructions</span></li>
               <li>One click in the toolbar shows ready-to-paste client configs</li>
             </ul>
           </div>
