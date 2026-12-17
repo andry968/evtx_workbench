@@ -1,5 +1,5 @@
-//! Process tree from Windows Security 4688 (process created) and 4689
-//! (process exited).
+//! Process tree from Windows Security 4688/4689 (process created/exited)
+//! and Sysmon 1/5 (ProcessCreate/ProcessTerminate).
 //!
 //! The tree is a reading aid, not ground truth: a missing parent is reported as
 //! an orphan with a reason instead of being guessed, and PID reuse is resolved
@@ -33,6 +33,10 @@ pub struct ProcessNode {
     pub end_ts: Option<i64>,
     pub end_time: String,
     pub record_id: String,
+    /// Sysmon ProcessGuid when present; empty for Security 4688 nodes.
+    pub process_guid: String,
+    /// Sysmon ParentProcessGuid when present.
+    pub parent_guid: String,
     /// `root`, `attached` or `orphan`.
     pub parent_status: String,
     /// Why the parent is missing, or what made this node a root.
@@ -47,7 +51,7 @@ pub struct ProcessEdge {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ProcessTree {
-    /// False when the log has no 4688 events (audit disabled or not recorded).
+    /// False when the log has no process-creation events from either source.
     pub available: bool,
     pub note: String,
     pub nodes: Vec<ProcessNode>,
@@ -75,6 +79,21 @@ fn user_of(event: &Event) -> String {
     field(event, "CreatorSubjectUserName")
 }
 
+fn is_sysmon(event: &Event) -> bool {
+    // Event IDs 1 and 5 are not globally unique; only the Sysmon channel /
+    // provider makes them ProcessCreate/ProcessTerminate.
+    event.channel.to_ascii_lowercase().contains("sysmon")
+        || event.source.to_ascii_lowercase().contains("sysmon")
+}
+
+fn is_creation(event: &Event) -> bool {
+    event.event_id == 4688 || (event.event_id == 1 && is_sysmon(event))
+}
+
+fn is_exit(event: &Event) -> bool {
+    event.event_id == 4689 || (event.event_id == 5 && is_sysmon(event))
+}
+
 #[cfg(test)]
 fn fmt_time(ts: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
@@ -84,11 +103,11 @@ fn fmt_time(ts: i64) -> String {
 
 /// Builds the tree from one evidence's events, in chronological order.
 pub fn build(events: &[Event]) -> ProcessTree {
-    let total = events.iter().filter(|e| e.event_id == 4688).count();
+    let total = events.iter().filter(|e| is_creation(e)).count();
     if total == 0 {
         return ProcessTree {
             available: false,
-            note: "No 4688 process-creation events. Process auditing may be disabled, so an empty tree does not mean nothing ran.".to_string(),
+            note: "No process-creation events (Security 4688 or Sysmon 1). Process auditing may be disabled and Sysmon may not be installed, so an empty tree does not mean nothing ran.".to_string(),
             nodes: Vec::new(),
             edges: Vec::new(),
             truncated: false,
@@ -96,22 +115,42 @@ pub fn build(events: &[Event]) -> ProcessTree {
     }
 
     let mut nodes: Vec<ProcessNode> = Vec::new();
-    for event in events.iter().filter(|e| e.event_id == 4688) {
-        let pid = field(event, "NewProcessId");
+    for event in events.iter().filter(|e| is_creation(e)) {
+        let sysmon = is_sysmon(event);
+        // Security 4688: NewProcessId/NewProcessName, creator in ProcessId.
+        // Sysmon 1: ProcessId/Image, creator in ParentProcessId, plus GUIDs.
+        let pid = if sysmon {
+            field(event, "ProcessId")
+        } else {
+            field(event, "NewProcessId")
+        };
         if pid.is_empty() {
             continue;
         }
+        let parent_pid = if sysmon {
+            field(event, "ParentProcessId")
+        } else {
+            parent_pid_of(event)
+        };
+        let process = if sysmon {
+            field(event, "Image")
+        } else {
+            field(event, "NewProcessName")
+        };
+        let user = if sysmon {
+            field(event, "User")
+        } else {
+            user_of(event)
+        };
         nodes.push(ProcessNode {
             id: 0,
             pid: sanitize::clean(&pid),
-            // 4688 names the creator's PID `ProcessId` (there is no
-            // `ParentProcessId` in real Security 4688 EventData; that is
-            // Sysmon's naming). Prefer the real field, fall back to the
-            // Sysmon-style name for normalised exports that carry it.
-            parent_pid: sanitize::clean(&parent_pid_of(event)),
-            process: sanitize::clean(&field(event, "NewProcessName")),
+            parent_pid: sanitize::clean(&parent_pid),
+            process: sanitize::clean(&process),
             command_line: sanitize::clean(&field(event, "CommandLine")),
-            user: sanitize::clean(&user_of(event)),
+            user: sanitize::clean(&user),
+            process_guid: sanitize::clean(&field(event, "ProcessGuid")),
+            parent_guid: sanitize::clean(&field(event, "ParentProcessGuid")),
             start_ts: event.ts,
             start_time: event.time.clone(),
             end_ts: None,
@@ -138,19 +177,30 @@ pub fn build(events: &[Event]) -> ProcessTree {
 
     // 4689 exits, matched to the first exit at or after the node's start.
     let mut exits: HashMap<String, Vec<(i64, String)>> = HashMap::new();
-    for event in events.iter().filter(|e| e.event_id == 4689) {
-        let pid = field(event, "ProcessId");
+    for event in events.iter().filter(|e| is_exit(e)) {
         let Some(ts) = event.ts else { continue };
-        if pid.is_empty() {
+        // Sysmon 5 carries ProcessGuid: key by GUID so a reused PID cannot
+        // inherit another instance's exit. Security 4689 keys by PID.
+        let guid = field(event, "ProcessGuid");
+        let key = if !guid.is_empty() {
+            format!("guid:{guid}")
+        } else {
+            field(event, "ProcessId")
+        };
+        if key.is_empty() {
             continue;
         }
-        exits.entry(pid).or_default().push((ts, event.time.clone()));
+        exits.entry(key).or_default().push((ts, event.time.clone()));
     }
     for v in exits.values_mut() {
         v.sort_by_key(|(ts, _)| *ts);
     }
     for node in &mut nodes {
-        let Some(candidates) = exits.get(&node.pid) else {
+        let guid_key = format!("guid:{}", node.process_guid);
+        let Some(candidates) = exits
+            .get(&guid_key)
+            .or_else(|| exits.get(&node.pid))
+        else {
             continue;
         };
         let start = node.start_ts.unwrap_or(i64::MIN);
@@ -163,10 +213,24 @@ pub fn build(events: &[Event]) -> ProcessTree {
     // Parent resolution: latest candidate that started strictly earlier.
     let mut edges = Vec::new();
     for i in 0..nodes.len() {
+        // Sysmon GUIDs identify process instances exactly, so they win over
+        // PID matching (which PID reuse can fool).
+        if !nodes[i].parent_guid.is_empty() {
+            if let Some(parent) = nodes
+                .iter()
+                .position(|n| n.process_guid == nodes[i].parent_guid)
+            {
+                if parent != i {
+                    nodes[i].parent_status = "attached".to_string();
+                    edges.push(ProcessEdge { parent, child: i });
+                    continue;
+                }
+            }
+        }
         let parent_pid = nodes[i].parent_pid.clone();
         if parent_pid.is_empty() || parent_pid == "0" || parent_pid == "0x0" {
             nodes[i].parent_status = "root".to_string();
-            nodes[i].parent_note = "No creator ProcessId recorded.".to_string();
+            nodes[i].parent_note = "No creator process recorded.".to_string();
             continue;
         }
         let child_start = nodes[i].start_ts;
@@ -350,5 +414,47 @@ mod tests {
         let tree = build(&[created("1", 100, "600", "999", "cmd.exe")]);
         assert_eq!(tree.nodes[0].parent_status, "orphan");
         assert!(tree.nodes[0].parent_note.contains("999"));
+    }
+
+    fn sysmon_ev(record: &str, id: u32, ts: i64, data: &[(&str, &str)]) -> Event {
+        let mut e = ev(record, id, ts, data);
+        e.source = Arc::from("Microsoft-Windows-Sysmon");
+        e.channel = Arc::from("Microsoft-Windows-Sysmon/Operational");
+        e
+    }
+
+    #[test]
+    fn sysmon_1_and_5_build_a_guid_linked_tree() {
+        let events = vec![
+            sysmon_ev("1", 1, 100, &[
+                ("ProcessId", "400"), ("ParentProcessId", "4"),
+                ("Image", "C:\\Windows\\System32\\services.exe"),
+                ("CommandLine", "services"), ("User", "NT AUTHORITY\\SYSTEM"),
+                ("ProcessGuid", "{AAAA}"), ("ParentProcessGuid", "{ROOT}"),
+            ]),
+            sysmon_ev("2", 1, 110, &[
+                ("ProcessId", "500"), ("ParentProcessId", "400"),
+                ("Image", "C:\\Windows\\System32\\cmd.exe"),
+                ("CommandLine", "cmd /c whoami"), ("User", "PC01\\alice"),
+                ("ProcessGuid", "{BBBB}"), ("ParentProcessGuid", "{AAAA}"),
+            ]),
+            sysmon_ev("3", 5, 120, &[("ProcessId", "500"), ("ProcessGuid", "{BBBB}")]),
+        ];
+        let tree = build(&events);
+        assert!(tree.available);
+        assert_eq!(tree.nodes.len(), 2);
+        assert_eq!(tree.edges.len(), 1);
+        let child = tree.nodes.iter().find(|n| n.pid == "500").unwrap();
+        assert_eq!(child.parent_status, "attached");
+        assert_eq!(child.end_ts, Some(120));
+        assert!(child.process.ends_with("cmd.exe"));
+    }
+
+    #[test]
+    fn event_1_outside_sysmon_is_not_process_creation() {
+        // ID 1 in another channel must not invent a tree.
+        let tree = build(&[ev("1", 1, 100, &[("ProcessId", "500"), ("Image", "x.exe")])]);
+        assert!(!tree.available);
+        assert!(tree.nodes.is_empty());
     }
 }
