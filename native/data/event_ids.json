@@ -638,7 +638,7 @@
       "category": "Process",
       "baseline_level": "Information",
       "triage_priority": "high",
-      "key_fields": ["NewProcessName", "CommandLine", "ParentProcessName", "SubjectUserName", "CreatorProcessId"],
+      "key_fields": ["NewProcessName", "CommandLine", "ParentProcessName", "SubjectUserName", "ProcessId"],
       "attack_techniques": ["T1059", "T1204"],
       "notes": "Command line auditing must be enabled for CommandLine to be present. PowerShell, certutil, rundll32, mshta and net.exe are high-value pivots.",
       "confidence": "high"

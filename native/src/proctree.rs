@@ -59,6 +59,14 @@ fn field(event: &Event, key: &str) -> String {
     event.data_get(key).unwrap_or("").trim().to_string()
 }
 
+fn parent_pid_of(event: &Event) -> String {
+    let creator = field(event, "ProcessId");
+    if !creator.is_empty() {
+        return creator;
+    }
+    field(event, "ParentProcessId")
+}
+
 fn user_of(event: &Event) -> String {
     let primary = field(event, "SubjectUserName");
     if !primary.is_empty() {
@@ -96,7 +104,11 @@ pub fn build(events: &[Event]) -> ProcessTree {
         nodes.push(ProcessNode {
             id: 0,
             pid: sanitize::clean(&pid),
-            parent_pid: sanitize::clean(&field(event, "ParentProcessId")),
+            // 4688 names the creator's PID `ProcessId` (there is no
+            // `ParentProcessId` in real Security 4688 EventData; that is
+            // Sysmon's naming). Prefer the real field, fall back to the
+            // Sysmon-style name for normalised exports that carry it.
+            parent_pid: sanitize::clean(&parent_pid_of(event)),
             process: sanitize::clean(&field(event, "NewProcessName")),
             command_line: sanitize::clean(&field(event, "CommandLine")),
             user: sanitize::clean(&user_of(event)),
@@ -154,7 +166,7 @@ pub fn build(events: &[Event]) -> ProcessTree {
         let parent_pid = nodes[i].parent_pid.clone();
         if parent_pid.is_empty() || parent_pid == "0" || parent_pid == "0x0" {
             nodes[i].parent_status = "root".to_string();
-            nodes[i].parent_note = "No ParentProcessId recorded.".to_string();
+            nodes[i].parent_note = "No creator ProcessId recorded.".to_string();
             continue;
         }
         let child_start = nodes[i].start_ts;
@@ -163,8 +175,12 @@ pub fn build(events: &[Event]) -> ProcessTree {
             if j == i || candidate.pid != parent_pid {
                 continue;
             }
+            // Timestamps are second-resolution, so a parent created in the
+            // same second as its child is common at boot; record order
+            // (nodes are sorted chronologically, then by record) breaks
+            // the tie instead of orphaning the child.
             let older = match (candidate.start_ts, child_start) {
-                (Some(p), Some(c)) => p < c,
+                (Some(p), Some(c)) => p < c || (p == c && j < i),
                 _ => j < i,
             };
             if !older {
@@ -245,7 +261,10 @@ mod tests {
             ts,
             &[
                 ("NewProcessId", pid),
-                ("ParentProcessId", ppid),
+                // Real 4688: creator PID is `ProcessId`, parent name is
+                // `ParentProcessName`. There is no `ParentProcessId`.
+                ("ProcessId", ppid),
+                ("ParentProcessName", "C:\\Windows\\System32\\services.exe"),
                 ("NewProcessName", name),
                 ("CommandLine", "cmd"),
                 ("SubjectUserName", "alice"),
@@ -290,6 +309,40 @@ mod tests {
         assert_eq!(child.parent_status, "orphan");
         assert!(child.parent_note.contains("PID reuse"));
         assert!(tree.edges.is_empty());
+    }
+
+    #[test]
+    fn a_parent_created_in_the_same_second_still_attaches() {
+        // Second-resolution timestamps: boot chains share a second, and
+        // record order is the evidence of who came first.
+        let events = vec![
+            created("1", 100, "400", "0", "wininit.exe"),
+            created("2", 100, "500", "400", "services.exe"),
+        ];
+        let tree = build(&events);
+        assert_eq!(tree.edges.len(), 1);
+        assert_eq!(tree.nodes[1].parent_status, "attached");
+    }
+
+    #[test]
+    fn parent_process_id_is_a_fallback_when_process_id_is_absent() {
+        // Sysmon-style naming in a normalised export still attaches.
+        let events = vec![
+            created("1", 100, "400", "0", "services.exe"),
+            ev(
+                "2",
+                4688,
+                110,
+                &[
+                    ("NewProcessId", "500"),
+                    ("ParentProcessId", "400"),
+                    ("NewProcessName", "cmd.exe"),
+                ],
+            ),
+        ];
+        let tree = build(&events);
+        assert_eq!(tree.edges.len(), 1);
+        assert_eq!(tree.nodes[tree.edges[0].parent].pid, "400");
     }
 
     #[test]
