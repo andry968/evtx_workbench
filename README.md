@@ -12,13 +12,6 @@ Python, no desktop app — one Rust binary serves the API and a small static UI.
 Open a `.evtx` file, see the shape of the log at a glance, narrow it down, read
 the original XML, and **hand the same session to a local AI agent over MCP**.
 
-> **Status (M5):** forked from `evtx_viewer` at tag `v0.1.0` with an isolated
-> identity (binary, config, port, MCP key). Path-only cases, the Welcome/case
-> manager, a multi-evidence workspace, a Findings view, a 4688/4689 process tree,
-> cross-evidence case correlation with pins, MCP case tools/resources/prompts,
-> CSV/JSONL/case-JSON exports and an append-only audit log are implemented, with
-> a CI gate for fmt/clippy/tests/release. Tagging and publishing are manual.
-
 ---
 
 ## Why this exists
