@@ -10,6 +10,7 @@ native/target/
 .env
 .env.*
 !.env.example
+PLAN.md
 
 # Local corpus and generated fixtures (regenerate with scripts/corpus.sh)
 .corpus/
