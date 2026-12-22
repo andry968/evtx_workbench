@@ -2,7 +2,7 @@
 
 ![Rust](https://img.shields.io/badge/Rust-1.7x-orange?style=flat-square&logo=rust)
 ![Axum](https://img.shields.io/badge/Axum-0.8-black?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+![License](https://img.shields.io/badge/License-GPL--3.0--only-green?style=flat-square)
 ![Category](https://img.shields.io/badge/Category-Security-red?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Linux-lightgrey?style=flat-square&logo=linux)
 
@@ -270,4 +270,4 @@ or [mdecrevoisier/EVTX-to-MITRE-Attack](https://github.com/mdecrevoisier/EVTX-to
 
 ## License
 
-MIT License — see [LICENSE](LICENSE). Contributions and suggestions are welcome.
+GNU General Public License v3.0 only (GPL-3.0-only) — see [LICENSE](LICENSE). Contributions and suggestions are welcome.
